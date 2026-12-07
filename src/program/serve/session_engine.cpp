@@ -30,6 +30,7 @@ int SessionRuntime::init_before_input() {
         const auto t0 = Clock::now();
         std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
         if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
+        if (const std::string extra = session().conversation_identity_words(); !extra.empty()) text += " " + extra;
         const uint64_t identity = basalt::core::conversation_store_hash_file(
             o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
         std::string de;
@@ -61,6 +62,7 @@ int SessionRuntime::init_before_input() {
             basalt::log::error("basalt serve", "--grammar on: %s", gerr.c_str());
             return 2;
         }
+<<<<<<< HEAD
         vocab_ = std::move(pv);
     }
     {
@@ -68,6 +70,30 @@ int SessionRuntime::init_before_input() {
         if (vocab_ && vocab_->vocab) {
             sv->build(*vocab_->vocab);
         } else {
+=======
+        conversations.emplace((size_t) o.conversation_cache_mib << 20, (size_t) o.conversation_cache_slots);
+        if (o.conversation_cache_disk_mib > 0) {
+            const auto t0 = Clock::now();
+            std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
+            if (const std::string extra = session().conversation_identity_words(); !extra.empty()) text += " " + extra;
+            const uint64_t identity = basalt::core::conversation_store_hash_file(
+                o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
+            std::string de;
+            if (o.prompt_cache <= 0) {
+                basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");
+            } else if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
+                basalt::log::warn("basalt serve", "conversation cache on disk off: %s", de.c_str());
+            } else {
+                conversations->set_spill(true);
+                const auto st = disk.stats();
+                basalt::log::info("basalt serve", "conversation cache on disk: %s, %zu conversations of this model "
+                                  "(%.2f GiB), budget %lld MiB, indexed in %.0f ms", o.conversation_cache_dir.c_str(),
+                                  st.files, (double) st.bytes / 1073741824.0, (long long) o.conversation_cache_disk_mib,
+                                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+            }
+        }
+        if (o.grammar) {   // the token texts the grammar walks, read from the pack's tokenizer files
+>>>>>>> 470e5e8dd (serve: loop identity words in the conversation disk cache)
             std::vector<uint8_t> vj, tj;
             std::string serr;
             std::vector<std::string> bytes;

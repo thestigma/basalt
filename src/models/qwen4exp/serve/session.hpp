@@ -3,6 +3,9 @@
 #pragma once
 
 #include "engine.hpp"
+#include "basalt/core/conversation_store.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
+#include <cstdio>
 #include <limits>
 
 namespace basalt::models::qwen4exp::serve {
@@ -86,6 +89,17 @@ public:
     basalt::model::Result restore_cells_read(const std::vector<basalt::core::ConversationKv>& shapes,
                                              basalt::core::ConversationKvRead& kv, int64_t positions) override;
     int64_t disk_row_cells() const override { return basalt::kernels::qsa_real_shapes().idx_block; }
+    std::string conversation_identity_words() const override {
+        if (const auto& la = basalt::kernels::loop_adapter(); la.loaded()) {   // a looped run stores different state rows
+            const uint64_t fh = basalt::core::conversation_store_hash_file(la.ckpt_path, 1);
+            char loop[160];
+            std::snprintf(loop, sizeof loop, " loop %016llx passes %d core %d %d coda %d cd %.9g",
+                          (unsigned long long) fh, la.num_passes, la.core_start, la.core_end,
+                          la.coda_lora_layers, (double) la.cd_omega);
+            return loop;
+        }
+        return {};
+    }
     basalt::model::Result set_history(const int32_t* tokens, int64_t n) override;
 
     // pictures
