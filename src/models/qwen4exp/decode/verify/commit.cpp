@@ -10,6 +10,7 @@
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include <algorithm>
 #include <atomic>
 #include <exception>
@@ -48,6 +49,7 @@ basalt::kernels::GdnCommitLayers Verifier::commit_gdn_args() const {
     basalt::kernels::GdnCommitLayers ga = commit_gdn_layer(gdn_index);
     ga.n_layers = 0;
     for (int64_t l = lb_; l < le_; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
+    ga.n_layers += (int) basalt::kernels::loop_extra_gdn_slots(lb_, le_, std::max<int64_t>(g.qsa_interval, 1));
     if (lazy_on()) ga.n_layers = std::min(ga.n_layers, 1);
     return ga;
 }
@@ -58,7 +60,7 @@ bool Verifier::finisher_on() const {
 }
 
 bool Verifier::lazy_on() const {
-    return finisher_on() && !prof_on_ && tail_on() && gs_nk0_ == 0 && lz_s_ != nullptr;
+    return !basalt::kernels::loop_adapter().loaded() && finisher_on() && !prof_on_ && tail_on() && gs_nk0_ == 0 && lz_s_ != nullptr;
 }
 
 bool Verifier::settle_commit(std::string& err) {
@@ -133,7 +135,7 @@ bool Verifier::capture_commit(std::string& err) {
     bool ok = true;
     try {
         if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
-        const int64_t nG = g.n_gdn_layers();
+        const int64_t nG = g.n_gdn_layers() + basalt::kernels::loop_extra_gdn_slots(0, g.n_layers, g.qsa_interval);
         copy_i32_from_mapped(commit_, m_commit_, 2 + MT + nG, cm_);
         // the step-9 v53: the begin kernel reads the MAPPED host word (h_commit_) instead of
         // the device alias (m_commit_) -- the graph-dump cycle's surviving edge: the commit
@@ -145,22 +147,26 @@ bool Verifier::capture_commit(std::string& err) {
         // page is the proven host->GPU doorbell idiom (raise_flag/h_flag_).
         gdn_commit_begin(commit_ctl_, h_commit_ + 2 + MT + nG, m_pend_, cm_);
         int64_t qsa_index = 0;
-        for (int64_t l = 0; l < lb_; ++l) qsa_index += is_qsa_layer(g, l) ? 1 : 0;
+        for (int64_t l = 0; l < lb_; ++l) qsa_index += is_qsa_layer(g, l) ? 0 : 1;
         {   // every QSA layer's indexer appends in one launch, every GDN layer's replay in another
             const GdnCommitLayers ga = commit_gdn_args();
             QsaCommitLayers qa;
             qa.pos = commit_ + 2; qa.epsilon = EPS; qa.n_tok = (int) MT;
             // the kept rows rotate as the window's appends did (pos_ holds them until the next window, after this graph)
             qa.rope_pos = pos_ + MT * g.n_head; qa.rope_stride = (int) g.n_head_kv;
-            for (int64_t l = lb_; l < le_ && ok; ++l) {
+            const auto commit_plan = basalt::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, lb_, le_);
+            for (size_t sidx = 0; sidx < commit_plan.size() && ok; ++sidx) {
+                const basalt::kernels::LoopStep& stp = commit_plan[sidx];
+                const int64_t l = stp.layer;
                 if (!is_qsa_layer(g, l)) continue;
                 const LayerView v(*wt_, l);
                 const WeightRef* wikn = need(v, "indexer.k_norm.weight", err);
                 if (!wikn || qa.n_layers >= kQsaCommitMaxLayers) { ok = false; break; }
-                const QsaState& st = ss.qsa_states[qsa_index + qa.n_layers];
+                const int64_t qi = stp.qsa_slot;
+                const QsaState& st = ss.qsa_states[qi];
                 QsaCommitLayer& q = qa.layer[qa.n_layers++];
-                q.raw = idx_raw_L_ + (size_t) ((qsa_index + qa.n_layers - 1) * MT) * ID;
-                q.tail_snap = tail_snap_ + (size_t) (qsa_index + qa.n_layers - 1) * TS;
+                q.raw = idx_raw_L_ + (size_t) (qi * MT) * ID;
+                q.tail_snap = tail_snap_ + (size_t) qi * TS;
                 q.gamma = (const float*) wikn->data;
                 q.tail = st.idx_tail; q.dead = st.idx_dead; q.pooled = st.idx_pooled; q.block_pos = st.idx_block_pos;
                 q.max_cells = (int) st.max_cells; q.pooled_stride = (int) st.idx_pooled_stride;

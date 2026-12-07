@@ -29,14 +29,16 @@
 namespace basalt::core {
 using namespace verify_detail;
 
-// post(l, group): experts, combine
-bool Verifier::WindowRecorder::post(int64_t l) {
+// post(sidx): experts, combine
+bool Verifier::WindowRecorder::post(size_t sidx) {
     using namespace basalt::kernels;
+    const LoopStep& stp = loop_plan[sidx];
+    const int64_t l = stp.layer;
     if (g.dense()) {
-        return layer_tail(l);   // the feed-forward ran in `pre`
+        return layer_tail(sidx);   // the feed-forward ran in `pre`
     }
     const int n = T;
-    const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);
+    const uint32_t ring = (uint32_t) (sidx + 1);
     const int64_t cap = (int64_t) n * K, capx = (int64_t) v_.max_t_ * K;
     int32_t* pl = v_.plan_;
     const int32_t* p_counts = pl;
@@ -185,7 +187,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             ga.plan = P; ga.xq = v_.nat_xq_;
             { ga.ring_on = true; ga.ring = glue_ring; }
             if (v_.dm_->landed_pin != nullptr) {
-                ga.landed = v_.dm_->landed + (l - v_.lb_);
+                ga.landed = v_.dm_->landed + (int64_t) sidx;
                 ga.landed_need = v_.dm_->landed + v_.dm_->rings;
                 ga.landed_stop = v_.dm_->m_w + 60;
             }
@@ -326,7 +328,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr, v_.dm_->h_ring + (ring - 1), v_.dm_->landed);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
-    } else if (n <= comb_columns(l + 1) && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
+    } else if (sidx + 1 < loop_plan.size() && !stp.materialize_after &&
+               n <= comb_columns(loop_plan[sidx + 1].layer) && !cvec().covers(l) && dec_hc && K <= 16) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a
         // wide window keeps the kernel, whose work the read would repeat per token
         comb_def = true;
@@ -342,7 +345,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         if (!moe_combine_parts(g, l, K, mb, v_.parts_ + (size_t) t * K * N, v_.bo_ + t * N, cs, err)) return false;
     }
     stamp(l, 24);
-    return layer_tail(l);
+    return layer_tail(sidx);
 }
 
 // the widest window whose combine layer l's first read forms once a token: the FP8 read's stream route, else one token
@@ -356,14 +359,33 @@ void Verifier::WindowRecorder::flush_comb() {
     basalt::kernels::native_moe_combine_multi(v_.parts_, v_.w_, v_.shared_, v_.bo_, g.n_embd, K, T, cs);
 }
 
-// the layer's output is written (the last layer's, when the head does not fuse it) and a control vector applied
-bool Verifier::WindowRecorder::layer_tail(int64_t l) {
+// the step's output is written (the last step's, when the head does not fuse it, or when loop materializes R) and a control vector applied
+bool Verifier::WindowRecorder::layer_tail(size_t sidx) {
     using namespace basalt::kernels;
+    const LoopStep& stp = loop_plan[sidx];
+    const int64_t l = stp.layer;
+    const int pass = stp.pass;
     const int n = T;
-    if (l == g.n_layers - 1) {
+    const bool last_step = (sidx + 1 == loop_plan.size()) && (l == g.n_layers - 1) && (pass == 0);
+    const bool cd_here = loop_on && stp.save_mprev_after && pass == loop_adapter().num_passes - 1 &&
+                         loop_adapter().cd_active();
+    if (last_step) {
         if (!fuse_head_gr) {
             for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);
             if (cvec().covers(l)) cvec_apply(Rt(0), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
+        }
+    } else if (loop_on && stp.materialize_after) {
+        for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);
+        if (cvec().covers(l)) cvec_apply(Rt(0), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
+        if (stp.save_anchor_after) {
+            cudaMemcpyAsync(v_.R_anchor_, Rt(0), (size_t) n * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+        }
+        if (stp.save_mprev_after) {
+            if (pass == 0 && loop_adapter().cd_active()) {
+                cudaMemcpyAsync(v_.R_m0_, Rt(0), (size_t) n * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+            }
+            if (cd_here) loop_cd_hidden_vec(Rt(0), v_.R_m0_, Rt(0), v_.m_cd_omega_, n, cs);
+            cudaMemcpyAsync(v_.R_mprev_, Rt(0), (size_t) n * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
         }
     } else if (cvec().covers(l)) {
         cvec_apply(Rt(0), l, n, HC * N, v_.bo_, N, v_.inj2_, HC, true, cs);

@@ -26,6 +26,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include <algorithm>
@@ -46,11 +47,23 @@ static void hc_pf_next(basalt::kernels::HcFusedArgs& h, const WeightRef* wd, con
     h.pf[2] = wu->i8; h.pf_bytes[2] = ub + (size_t) wu->ne1 * 4;
 }
 
-// pre(l, group): up to the ring
-bool Verifier::WindowRecorder::pre(int64_t l) {
+// pre(sidx): up to the ring
+bool Verifier::WindowRecorder::pre(size_t sidx) {
     using namespace basalt::kernels;
+    const LoopStep& stp = loop_plan[sidx];
+    const int64_t l = stp.layer;
+    const int pass = stp.pass;
     const int n = T;
     stamp(l, 0);
+    if (stp.save_anchor_before) {
+        cudaMemcpyAsync(v_.R_anchor_, Rt(0), (size_t) n * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+    }
+    if (stp.run_workspace_entry) {
+        loop_workspace_entry(v_.R_anchor_, v_.R_mprev_, Rt(0), pass - 1, n, cs);
+    }
+    if (stp.run_cross_pass_mixer) {
+        loop_cross_pass_mixer(Rt(0), v_.R_mprev_, Rt(0), pass - 1, stp.core_step, n, cs);
+    }
     const LayerView v(wt, l);
     const char* pfx[2] = {"hc_attn_", "hc_ffn_"};
     const WeightRef *wn[2], *wd[2], *wu[2], *wi[2];
@@ -61,11 +74,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         wi[h] = need(v, (std::string(pfx[h]) + "inject.weight").c_str(), err);
         if (!wn[h] || !wd[h] || !wu[h] || !wi[h]) return false;
     }
-    // the previous layer's FFN write, folded into this layer's first read (a control vector after it has
-    // already applied it)
-    bool pending = l > 0 && !cvec().covers(l - 1);
-    if (comb_def && !(dec_hc && pending && !(l == 1 && ple_on))) flush_comb();
-    if (l == 1 && ple_on) {
+    // the previous step's FFN write, folded into this step's first read (a control vector or loop materialization
+    // after it has already applied it)
+    bool pending = loop_on ? stp.pending_before && sidx > 0 && !cvec().covers(loop_plan[sidx - 1].layer)
+                           : l > 0 && !cvec().covers(l - 1);
+    if (comb_def && !(dec_hc && pending && !(l == 1 && pass == 0 && ple_on))) flush_comb();
+    if (l == 1 && pass == 0 && ple_on) {
         if (!ple_side && v_.ple_dev_ != nullptr && !v_.batch_rec_) {   // --exp ple_dev: no host rows to wait for
             ple_dev_gather(*v_.ple_dev_, v_.tok_, v_.m_pprev_, (int) T, v_.ple_, cs);
         } else if (!ple_side) {
@@ -152,6 +166,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && native_router_supported(NE, K);
     const bool router_hc = router_multi && NE == 512 && K == 10;   // the fused hc read's router is built for 512 experts, 10 picks
+    const bool has_gdn_l = loop_on && !is_qsa_layer(g, l) && loop_adapter().has_gdn_lora(pass, l);
+    const bool has_qsa_l = loop_on && is_qsa_layer(g, l) &&
+                           (loop_adapter().has_lora(pass, l, LoopTarget::kQsaQ) ||
+                            loop_adapter().has_lora(pass, l, LoopTarget::kQsaK) ||
+                            loop_adapter().has_lora(pass, l, LoopTarget::kQsaV) ||
+                            loop_adapter().has_lora(pass, l, LoopTarget::kQsaO));
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
@@ -165,8 +185,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     {
         // the read's first kernel follows a combine, copy or wait: a plain launch, except after the device-planned
         // tail's combine kernel (PDL2) or the tensor-core experts' last kernel (down, or the window's combine)
-        const bool after_tiles = l > v_.lb_ && !dm && v_.ar_on() && v_.tile_layer(l - 1) && !cvec().covers(l - 1);
-        const bool after_kernel = pdl && (dm || after_tiles) && dec_hc && l > v_.lb_ && !(l == 1 && ple_on);
+        const bool loop_prep = stp.save_anchor_before || stp.run_workspace_entry || stp.run_cross_pass_mixer ||
+                               (sidx > 0 && loop_plan[sidx - 1].materialize_after);
+        const bool after_tiles = sidx > 0 && !dm && v_.ar_on() && v_.tile_layer(loop_plan[sidx - 1].layer) &&
+                                 !cvec().covers(loop_plan[sidx - 1].layer);
+        const bool after_kernel = pdl && (dm || after_tiles) && dec_hc && sidx > 0 && !loop_prep &&
+                                  !(l == 1 && pass == 0 && ple_on);
         PdlScope ps(pdl, !after_kernel);
         if (dec_hc) {
             HcFusedArgs h = hc_args(0, pending, v_.inj2_, v_.inj_);
@@ -176,12 +200,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 comb_def = false;
             }
             // the GDN qkv+z pair kernel follows (dense_tc_pair_mask & 16): its blocks start on the SMs the read leaves
-            h.next_early = read_q8 && (kernels::dense_tc_pair_mask() & 16) &&
+            h.next_early = read_q8 && !has_gdn_l && (kernels::dense_tc_pair_mask() & 16) &&
                            !is_qsa_layer(g, l) && dec_gdn_rec_supported((int) N) && n <= kVerifySegMaxT &&
                            dec_gdnf_mode() != 0;
             // a QSA layer's query projection follows (qsaf_wide path): its blocks start with the read
-            if (read_q8 && is_qsa_layer(g, l) && N == 2560 && n <= kVerifySegMaxT) {
-                const QsaState& st0 = ss.qsa_states[qsa_idx[(size_t) l]];
+            if (read_q8 && !has_qsa_l && is_qsa_layer(g, l) && N == 2560 && n <= kVerifySegMaxT) {
+                const QsaState& st0 = ss.qsa_states[stp.qsa_slot];
                 h.next_early = ((st0.kv_int8 && !st0.kv_rot && !st0.kv_hybrid && !st0.kv_q4) ||
                                 (st0.kv_q4 && st0.kv_rot)) &&
                                qsa_dec_fused_supported(s) &&
@@ -210,7 +234,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                               (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs);
     if (gs_ring) {
         if (!read_q8) native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);
-        const int64_t r = l - v_.lb_;
+        const int64_t r = (int64_t) sidx;
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
@@ -268,20 +292,22 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     float* xm = v_.mixed_;
     try {
         if (!is_qsa_layer(g, l)) {
-            if (!gdn(l, v, read_q8, gs_split)) return false;
+            if (!gdn(stp, v, read_q8, gs_split)) return false;
         } else {
-            if (!qsa(l, v, read_q8)) return false;
+            if (!qsa(stp, v, read_q8)) return false;
         }
     } catch (const std::exception& e) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
         return false;
     }
     if (gs_split)   // the peer's key heads added after CUDA0's
-        dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
+        dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (sidx + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
     else if (gs_ring)
-        dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
-    if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: before layer 1's join
+        dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (sidx + 1), cs);
+    if (ple_side && l == 0 && pass == 0 && !ple_fork()) return false;   // after layer 0's middle: before layer 1's join
     stamp(l, 16);
+    const bool has_gate_l = loop_on && loop_adapter().has_lora(pass, l, LoopTarget::kMoeGate);
+    const bool has_sh_l = loop_on && loop_adapter().has_sh_lora(pass, l);
     bool routed = false;   // the fused read ran the router too
     // the step-9: the guard must test the stream it RECORDS on (:239 picks sh_hi_ when non-null) --
     // checking sh_cs_ while recording on sh_hi_ lets a null sh_hi_ (degenerate init) record nowhere
@@ -304,7 +330,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // the read's router items also dot the shared expert's gate input and write its q8_1 rows: its side branch is
     // its three projections (gate and up side by side), and post's combine applies the gate
     const WeightRef* w_gi = v.get("ffn_gate_inp_shexp.weight");
-    sh_read = glue_on && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 && ((uintptr_t) w_gi->data & 15u) == 0;
+    sh_read = glue_on && !has_sh_l && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 && ((uintptr_t) w_gi->data & 15u) == 0;
     {
         PdlScope ps(pdl);   // after the out projection's kernel
         if (dec_hc) {
@@ -316,7 +342,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts
                     h.xq = v_.nat_xq_;
-                    h.pub_ctr = v_.dm_->pub + 4 * (l - v_.lb_);
+                    h.pub_ctr = v_.dm_->pub + 4 * (int64_t) sidx;
                     h.next_early = true;
                 }
                 if (sh_read) {
@@ -327,7 +353,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 routed = true;
             }
             const WeightRef* next_norm = nullptr;
-            if (l + 1 < g.n_layers) next_norm = LayerView(wt, l + 1).get("hc_attn_norm.weight");
+            if (sidx + 1 < loop_plan.size()) next_norm = LayerView(wt, loop_plan[sidx + 1].layer).get("hc_attn_norm.weight");
             else next_norm = wt.find("output_hc_norm.weight");
             if (next_norm != nullptr) { h.pf[0] = next_norm->data; h.pf_bytes[0] = (size_t) HC * N * sizeof(float); }
             if (l + 1 < g.n_layers) {
@@ -370,6 +396,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                           NE, n, cs);
             }
+            if (has_gate_l)
+                loop_lora_add(v_.mixed_, (int) N, v_.logits_, (int) NE, pass, l, LoopTarget::kMoeGate, n, cs);
             if (route_planned) {
                 ResidentPlanArgs pa;
                 pa.res = v_.hits_.d_res + l * g.n_expert; pa.n_expert = (int) g.n_expert;
@@ -409,7 +437,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + l * g.n_expert : nullptr;
         ra.cache_base = v_.hits_.cache_base; ra.slot_off = v_.dm_->slot_off; ra.blob = (long long) v_.hits_.blob;
         ra.plan = v_.dm_->plan; ra.xq = v_.nat_xq_;
-        const int64_t r = l - v_.lb_;
+        const int64_t r = (int64_t) sidx;
         ra.ring_m = v_.dm_->m_ring + r; ra.x_m = v_.dm_->m_x + (size_t) r * v_.dm_->x_stride;
         ra.xq_m = v_.dm_->m_xq + (size_t) r * v_.dm_->xq_stride;
         ra.xh = v_.dm_->ptile;
@@ -457,7 +485,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                           v_.plan_, (long long) v_.max_t_ * K, v_.skip_,
-                          (uint32_t) (l - v_.lb_ + 1), cs);
+                          (uint32_t) (sidx + 1), cs);
         const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + l * g.n_expert) : nullptr;
         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,
                              v_.m_x_, v_.m_ids_, v_.m_seq_, cs);
@@ -484,7 +512,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             else
                 shared_expert_multi(n, xm, nsw, sh_pair ? nullptr : (const uint16_t*) wgi->data, v_.sh_gate_,
                                     v_.sh_up_, v_.sh_g_, v_.shared_, N, g.n_ff, sh_stream,
-                                    sh_pair && sh_fork ? (void*) v_.ev_rg_ : nullptr);
+                                    sh_pair && sh_fork ? (void*) v_.ev_rg_ : nullptr,
+                                    loop_on ? pass : -1, loop_on ? l : -1);
         } catch (const std::exception& e) {
             err = std::string("verify shared expert: ") + e.what();
             return false;

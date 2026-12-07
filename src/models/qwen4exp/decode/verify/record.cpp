@@ -34,12 +34,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 bool Verifier::WindowRecorder::run() {
     using namespace basalt::kernels;
     if (!inputs()) return false;
-    fuse_head_gr = (v_.le_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
+    loop_plan = build_loop_schedule(g.n_layers, g.qsa_interval, v_.lb_, v_.le_);
+    fuse_head_gr = (v_.le_ == g.n_layers) && !loop_plan.empty() && loop_plan.back().pass == 0 &&
+                              (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
-    if (!pre(v_.lb_)) return false;
-    for (int64_t l = v_.lb_; l < v_.le_; ++l) {
-        if (!post(l)) return false;
-        if (l + 1 < v_.le_ && !pre(l + 1)) return false;
+    if (!pre(0)) return false;
+    for (size_t sidx = 0; sidx < loop_plan.size(); ++sidx) {
+        if (!post(sidx)) return false;
+        if (sidx + 1 < loop_plan.size() && !pre(sidx + 1)) return false;
     }
     // the step-9 v73: the run()-tail :54 join guarded with the VERIFIED-LIVE flag on the
     // v72b baseline (v46 ev_join_ fork + pre-cut :216 wait + v53 mapped epoch + v71 device
