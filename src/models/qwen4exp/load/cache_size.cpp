@@ -7,6 +7,7 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "window_rows.hpp"
 #include "late_bytes.hpp"
