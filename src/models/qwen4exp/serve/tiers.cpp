@@ -2,6 +2,7 @@
 #include "basalt/models/qwen4exp/serve/usage_counts.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
+#include "qfn_state.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -493,7 +494,9 @@ bool Engine::xq_advance(bool wait) {
         if (p2p) cudaEventRecord(p2p_ev, adapt_stream);
         const uint32_t* pw = nullptr;   // this round's landed words and number
         // the landed words let a window use a swapped-in expert on the GPU the moment its own copy lands, which
-        // rounds differently from the CPU's: off, a swap's experts are used only from the step that lands them
+        // rounds differently from the CPU's: off, a swap's experts are used only from the step that lands them.
+        // Off also covers the looped window: its gate/up waits read the words per schedule step (landed +
+        // sidx), and a looped run's steps at or past n_layers would wait on words no copy ever writes.
         constexpr bool kLandedWords = false;
         xq_words = kLandedWords && xq_pin != nullptr && ver.landed_ok();
         if (xq_words) {

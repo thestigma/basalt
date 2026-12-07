@@ -166,6 +166,11 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && native_router_supported(NE, K);
     const bool router_hc = router_multi && NE == 512 && K == 10;   // the fused hc read's router is built for 512 experts, 10 picks
+    const bool has_gate_l = loop_on && loop_adapter().has_lora(pass, l, LoopTarget::kMoeGate);
+    const bool has_sh_l = loop_on && loop_adapter().has_sh_lora(pass, l);
+    // the fused read's multi-row router has no place for the MoE-gate LoRA delta: layers that carry one
+    // route through the separate path instead (PR #1219's gate, restated for the fused-router structure)
+    const bool fuse_router = router_hc && !has_gate_l;
     const bool has_gdn_l = loop_on && !is_qsa_layer(g, l) && loop_adapter().has_gdn_lora(pass, l);
     const bool has_qsa_l = loop_on && is_qsa_layer(g, l) &&
                            (loop_adapter().has_lora(pass, l, LoopTarget::kQsaQ) ||
@@ -306,8 +311,6 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
         dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (sidx + 1), cs);
     if (ple_side && l == 0 && pass == 0 && !ple_fork()) return false;   // after layer 0's middle: before layer 1's join
     stamp(l, 16);
-    const bool has_gate_l = loop_on && loop_adapter().has_lora(pass, l, LoopTarget::kMoeGate);
-    const bool has_sh_l = loop_on && loop_adapter().has_sh_lora(pass, l);
     bool routed = false;   // the fused read ran the router too
     // the step-9: the guard must test the stream it RECORDS on (:239 picks sh_hi_ when non-null) --
     // checking sh_cs_ while recording on sh_hi_ lets a null sh_hi_ (degenerate init) record nowhere
@@ -321,7 +324,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     ring_fork = pk_ring;
     // the read writes the q8_1 rows, post's gate/up launch plans CUDA0's share
     glue_on = false;
-    if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && router_hc && hc_fused_q8_rows_ok() && n <= kVerifySegMaxT) {   // (the read's published counts are one tile's)
+    if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && fuse_router && hc_fused_q8_rows_ok() && n <= kVerifySegMaxT) {   // (the read's published counts are one tile's)
         const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
         glue_on = v_.dm_->vram < 0 && v_.tile_type(l) == 0 && dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type));
         if (!glue_on && f.gu_act != basalt::kernels::cpu::kNativeActF32)   // float-row layers have no glue by design
@@ -336,8 +339,8 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
         if (dec_hc) {
             HcFusedArgs h = hc_args(1, true, v_.inj_, v_.inj2_);
             // the router's launch follows (PDL, its blocks wait for the read): its blocks start with the read
-            if (pdl && !router_hc && router_multi && !g.dense()) h.next_early = true;
-            if (router_hc) {
+            if (pdl && !fuse_router && router_multi && !g.dense()) h.next_early = true;
+            if (fuse_router) {
                 h.w_router = (const uint16_t*) w_router->data;
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts
