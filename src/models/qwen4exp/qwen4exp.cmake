@@ -62,6 +62,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/hc_fused.cu
   src/models/qwen4exp/kernels/hc_fused_a3b.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
+  src/models/qwen4exp/kernels/loop_adapter.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
   src/models/qwen4exp/kernels/hc_fp8_mix_stub.cpp
   src/models/qwen4exp/kernels/mid_chain_stub.cpp
@@ -85,6 +86,11 @@ target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu)
 # v0.7.1's dense_w8a8.cu (the W8A8 head's int8 planes) calls prefill::i8::gemm/gemv_segmented; the reference
 # had no such TU, so the prefill_i8 link edge is new here (the lib is de-TMA sm_86-clean, 12db732a)
 target_link_libraries(model_qwen4exp_kernels PUBLIC prefill_i8)
+=======
+  src/models/qwen4exp/kernels/hc8_gr.cu
+  src/models/qwen4exp/kernels/loop_adapter.cu)
+target_link_libraries(model_qwen4exp_kernels PUBLIC kernels)
+>>>>>>> 4ead2b3a0 (kernels: loop adapter overlay (Basalt #1219 port))
 
 # The composed layer: layer and session, the verify windows, the MTP drafter, the conversation state.
 add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp src/models/qwen4exp/decode/layer_ops.cpp src/models/qwen4exp/decode/layer_run.cpp src/models/qwen4exp/decode/expert_dispatch.cpp
