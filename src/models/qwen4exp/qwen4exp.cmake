@@ -82,7 +82,7 @@ target_include_directories(model_qwen4exp_kernels PRIVATE ${CMAKE_SOURCE_DIR}/sr
 # target and added `model_qwen4exp_peer_tiles` + `model_qwen4exp_hc_fp8_mix` (all ${BASALT_CUDA_ARCH_A}-pinned,
 # the e2m1x2 cvt sites): the three TUs stay inside model_qwen4exp_kernels on the sm_86 route (the 0.7.1
 # layout) with the NVFP4 tile branches guarded out; the arch-A targets are not built (see the omit list).
-target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu)
+target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu ${_gpu_blas_target})
 # v0.7.1's dense_w8a8.cu (the W8A8 head's int8 planes) calls prefill::i8::gemm/gemv_segmented; the reference
 # had no such TU, so the prefill_i8 link edge is new here (the lib is de-TMA sm_86-clean, 12db732a)
 target_link_libraries(model_qwen4exp_kernels PUBLIC prefill_i8)
