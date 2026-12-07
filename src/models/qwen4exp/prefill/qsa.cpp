@@ -27,9 +27,11 @@
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
+bool Prefill::Run::Chunk::qsa(const basalt::kernels::LoopStep& stp, const core::LayerView& v) {
     // ======================= QSA =======================
-    const core::QsaState& st = ss.qsa_states[qsa_index];
+    const int64_t l = stp.layer;
+    const int pass = stp.pass;
+    const core::QsaState& st = ss.qsa_states[stp.qsa_slot];
     const core::WeightRef *wq = need(v, "attn_q.weight", err), *wk = need(v, "attn_k.weight", err),
                           *wv = need(v, "attn_v.weight", err), *wo = need(v, "attn_output.weight", err),
                           *wik = need(v, "indexer.k_proj.weight", err),
@@ -54,6 +56,13 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                                                  {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
                      : indexer_bf16()))
             return false;
+        if (loop_on) {
+            const int kv_w = (int) (g.n_head_kv * g.head_dim);
+            const int qf_w = (int) (g.n_head * 2 * g.head_dim);
+            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Kb, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaK, (int) T, m.cs);
+            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Vb, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaV, (int) T, m.cs);
+            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Qfb, qf_w, pass, l, basalt::kernels::LoopTarget::kQsaQ, (int) T, m.cs);
+        }
         norm_rope(m.Kb, 512, 256, m.Kb, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   basalt::kernels::rope_scaling(), m.cs);
     } else {
@@ -68,6 +77,13 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                                                           {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
                             : indexer_bf16())) {
             return false;
+        }
+        if (loop_on) {
+            const int kv_w = (int) (g.n_head_kv * g.head_dim);
+            const int qf_w = (int) (g.n_head * 2 * g.head_dim);
+            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Kc, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaK, (int) T, m.cs);
+            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Vc, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaV, (int) T, m.cs);
+            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Qf, qf_w, pass, l, basalt::kernels::LoopTarget::kQsaQ, (int) T, m.cs);
         }
         norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   basalt::kernels::rope_scaling(), m.cs);
@@ -301,6 +317,9 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
                     i8::Epilogue::StoreBF16))
         return false;
+    if (loop_on)
+        basalt::kernels::loop_lora_add_f16(m.attn_h, (int) ZV, m.bo, (int) N, pass, l,
+                                           basalt::kernels::LoopTarget::kQsaO, (int) T, m.cs);
     ++qsa_index;
     return true;
 }

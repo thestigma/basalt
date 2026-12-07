@@ -14,7 +14,7 @@
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
+bool Prefill::Run::Chunk::moe(const basalt::kernels::LoopStep& stp, const core::LayerView& v) {
     if (g.dense()) {
         // ======================= a dense model's feed-forward =======================
         const core::WeightRef *wg = need(v, "ffn_gate.weight", err), *wu = need(v, "ffn_up.weight", err),
@@ -30,6 +30,8 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
         swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, g.n_ff, m.cs);   // native GGUF blocks: the FP16 rows of the product
         return dense_proj(m.gemm, true, v, m.sgate, T, {{"ffn_down.weight", wd, m.bo}}, err, i8::Epilogue::StoreBF16);
     }
+    const int64_t l = stp.layer;
+    const int pass = stp.pass;
     // ======================= MoE =======================
     const core::WeightRef *wr = need(v, "ffn_gate_inp.weight", err),
                           *wgi = need(v, "ffn_gate_inp_shexp.weight", err),
@@ -47,6 +49,9 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     } else if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err)) {
         return false;
     }
+    if (loop_on)
+        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.logits, (int) m.g->n_expert, pass, l,
+                                       basalt::kernels::LoopTarget::kMoeGate, (int) T, m.cs);
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;
@@ -60,7 +65,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
             guess_for = l + 1;
         }
     }
-    if (!shared_expert(v, wgi, wsg, wsu, wsd, gate_with_router)) return false;
+    if (!shared_expert(stp, v, wgi, wsg, wsu, wsd, gate_with_router)) return false;
     Experts experts(*this, l);
     return experts.execute();
 }

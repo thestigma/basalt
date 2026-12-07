@@ -8,20 +8,28 @@
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
+bool Prefill::Run::Chunk::gdn(const basalt::kernels::LoopStep& stp, const core::LayerView& v) {
     // ======================= GDN =======================
+    const int64_t l = stp.layer;
+    const int pass = stp.pass;
+    const bool loop_on = basalt::kernels::loop_adapter().loaded();
     const core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
                           *wo = need(v, "ssm_out.weight", err), *wa = need(v, "ssm_alpha.weight", err),
                           *wb = need(v, "ssm_beta.weight", err), *wc = need(v, "ssm_conv1d.weight", err),
                           *wnm = need(v, "ssm_norm.weight", err), *wdt = need(v, "ssm_dt.bias", err),
                           *wsa = need(v, "ssm_a", err);
     if (!wqkv || !wg || !wo || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
-    float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
+    const int64_t gi = stp.gdn_slot;
+    float* state = ss.gdn_state + (size_t) (gi - ss.gdn_ord0) * gdn_floats;
     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
     // qkv and z leave the product as BF16 rows (the int8 tensor cores' or, for native Q6_K blocks, the FP16 product's)
     if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T, {{"attn_qkv.weight", wqkv, m.qkv}, {"attn_gate.weight", wg, m.z}},
                     err, i8::Epilogue::StoreBF16))
         return false;
+    if (loop_on) {
+        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.qkv, (int) C, pass, l, basalt::kernels::LoopTarget::kGdnQkv, (int) T, m.cs);
+        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.z, (int) ZV, pass, l, basalt::kernels::LoopTarget::kGdnZ, (int) T, m.cs);
+    }
     if (wa->i8 == nullptr && wb->i8 == nullptr && wa->kind == core::WeightKind::Bf16InF32 &&
         wb->kind == core::WeightKind::Bf16InF32 && wa->data && wb->data) {
         // alpha and beta over the same rows: one launch reads them once
@@ -31,6 +39,10 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     } else {
         if (!bf16_proj(m.gemm, wa, m.mixed_bf, m.ab, T, v.name("ssm_alpha.weight"), err, 2 * HV)) return false;
         if (!bf16_proj(m.gemm, wb, m.mixed_bf, m.ab + HV, T, v.name("ssm_beta.weight"), err, 2 * HV)) return false;
+    }
+    if (loop_on) {
+        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.ab, (int) (2 * HV), pass, l, basalt::kernels::LoopTarget::kGdnA, (int) T, m.cs);
+        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.ab + HV, (int) (2 * HV), pass, l, basalt::kernels::LoopTarget::kGdnB, (int) T, m.cs);
     }
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
@@ -51,6 +63,9 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     }
+    if (loop_on)
+        basalt::kernels::loop_lora_add(m.y, (int) K, m.bo, (int) N, pass, l,
+                                       basalt::kernels::LoopTarget::kGdnOut, (int) T, m.cs);
     ++gdn_index;
     return true;
 }
