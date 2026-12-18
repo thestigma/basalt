@@ -6,6 +6,7 @@ import contextlib
 import inspect
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Iterator
 
@@ -29,6 +30,7 @@ class ServiceRaw:
         sampling = self.with_defaults(sampling)
         par = bool(getattr(self.engine, "batch", 0))
         st = {} if par else self.status
+        st["fid"] = uuid.uuid4().hex[:8]                # RB2 armed instrumentation (12-18 re-anchor): run()'s twin
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
         wait_key = object()
         ids = text
@@ -61,7 +63,7 @@ class ServiceRaw:
                     self.status["queued"] -= 1
                     self.waiting.pop(id(wait_key), None)
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                               "prompt_tokens": len(ids)}
+                               "prompt_tokens": len(ids), "fid": st.get("fid", "")}   # RB2 armed: cancel exit
                 return
             turn = contextlib.ExitStack()
             if not par:
@@ -86,7 +88,7 @@ class ServiceRaw:
                         self.status["queued"] -= 1
                         self.waiting.pop(id(wait_key), None)
                     yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                                   "prompt_tokens": len(ids)}
+                                   "prompt_tokens": len(ids), "fid": st.get("fid", "")}   # RB2 armed: cancel exit
                     return
             with turn:
                 try:
@@ -243,6 +245,10 @@ class ServiceRaw:
                 "timings": timings, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+        # RB2 armed checkpoint 1/3 (12-18 re-anchor onto v0.8.0's split service_raw.run_raw): the raw path's
+        # terminal exit; the adapter's receipt (2/3) and the handler's collect/write (3/3) correlate by fid.
+        done["fid"] = st.get("fid", "")
+        print(f"[server] rb2: fid={done['fid']} yield-done finish={finish} n={n}", flush=True)
         yield "done", done
 
     def _note_text(self, n, piece, st, rate, par) -> None:
