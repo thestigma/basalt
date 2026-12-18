@@ -92,6 +92,7 @@ struct Prefill::Run::Chunk::Experts {
     // (moe_fused_iq.hpp) where they cover its two formats, else MMQ (or the FP16 path: IQ1_M).
     const basalt::kernels::cpu::ExpertLayout& lay = basalt::kernels::cpu::expert_layout();
     const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
+    const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];   // v0.8.0's MXFP8 layer flag (always false on the sm_86 port: engine_run refuses 46 at load)
     const int mmq_gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42;
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
