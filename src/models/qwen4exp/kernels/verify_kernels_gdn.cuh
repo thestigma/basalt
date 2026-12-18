@@ -403,6 +403,38 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
 constexpr int kLazyPfBlocks = 32;          // the blocks that read ahead into L2
 constexpr uint64_t kLazyPfStep = 128 << 10;  // bytes a block requests before it looks at the stop word again
 constexpr unsigned long long kLazyPfWaitNs = 1000000;   // how long a block waits for the combine to start its wait
+// the step-9: the combine's cseen mark lands via st_release_gpu (native_moe.cu:131, st.release.sys
+// since d7c2c183); the commit's reader needs the matching ACQUIRE semantics -- __ldcg (.cg =
+// L1-only, non-coherent) let the claim-loop's read be CSE'd into the tier_wait loop (the
+// 9aa6c11f strip[8] = 33-mark vs strip[2] = 32|pmark split cannot otherwise coexist). The
+// engine's own cross-block arrival idiom (pk_moe.cuh:33 -- not visible from this TU, so a
+// local twin).
+__device__ __forceinline__ unsigned ld_acquire_gpu_local(const unsigned* p) {
+    unsigned v;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
+// the step-9 v101: the ld.acquire.sys read class (native_moe's dm_ld_acquire twin) -- the
+// hardware ACQUIRE that pairs the combine's st.release.sys mark (E3's release/acquire
+// total order): v100 proved __ldcg (the L1-bypass .global hint) and v79's plain volatile
+// both keep returning the stale word although v99b's 'pin 4294967295' shows the host
+// release lands on the same Portable-page address
+__device__ __forceinline__ uint32_t v101_ld_acquire_sys(const uint32_t* p) {
+    uint32_t v;
+    asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
+// the step-9 v104: the ld.global.nc (texture/read-only data-path) class -- the fifth
+// poll flavor on the cseen word (v79 volatile, v55 __ldcv, v100 __ldcg, v101 .sys
+// acquire): v103's st.global.wt non-posted mark AND the v99b host release ('pin
+// 4294967295') both land on the Portable page, yet every cached-path read keeps
+// sampling the stale line -- .nc routes through the non-coherent read-only path which
+// on this WDDM driver maps a separate (uncached) translation of sysmem
+__device__ __forceinline__ uint32_t v104_ld_nc(const uint32_t* p) {
+    uint32_t v;
+    asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
 __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
                                                                   uint32_t stop_value, GdnLazyPf pf) {
@@ -415,7 +447,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     for (;;) {
         if (lead) {
             const int c = (int) min(__ldcg(claim), (uint32_t) total);
-            const bool more = c < must || (stop != nullptr && ld_acquire(stop) != stop_value);
+            const bool more = c < must || (stop != nullptr && v101_ld_acquire_sys(stop) != stop_value);   // the step-9 v101: the .sys acquire class
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -451,7 +483,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // the combine to start is bounded: a block waiting here holds its SM (one block an SM: every SM) at a shared memory
     // configuration a launch the combine waits for may not fit beside (the shared expert's, on its side stream), so
     // past the bound the combine may be waiting on this launch and the read-ahead is given up.
-    auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u); };
+    // the combine marks its wait: the ring with bit 31 (the CPU pool), bit 30 (only the peers' rows) or bare
+    // (no off-CUDA0 entries at all -- the layer-33 wedge: kind 32 was this bare mark rejected by the old
+    // predicate, so the commit fell through to the re-check below, skipped the prefetch this kernel's
+    // range loop then touches in L2, and the loop spun). Bare == stop_value means "seen" everywhere;
+    // the host's dm_note release (UINT32_MAX) is 'seen' too (the step-9 v100 class).
+    auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u) || w == stop_value || w == 0xffffffffu; }
     uint32_t v = ld_acquire(stop);
     for (const unsigned long long t0 = globaltimer(); !tier_wait(v) && v != stop_value && globaltimer() - t0 < kLazyPfWaitNs;
          v = ld_acquire(stop))
@@ -473,7 +510,13 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint64_t take = min(min(o1 - o, pf.n[r] - ro), (uint64_t) 32768);
             const char* src = (const char*) pf.p[r] + ro;
             if (take >= 16) {
+#if __CUDA_ARCH__ >= 900
                 asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) (take & ~15ull)) : "memory");
+#else
+                // Adamant: the bulk prefetch is sm_90+; the per-line prefetch.global.L2 (sm_80+) walks the same range
+                for (uint64_t b = 0; b < (take & ~15ull); b += 128)
+                    asm volatile("prefetch.global.L2 [%0];" ::"l"(src + b) : "memory");
+#endif
                 last = src + (take & ~15ull) - 16;
             }
             o += take;
@@ -482,7 +525,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint4 w = __ldcg((const uint4*) last);
             acc ^= w.x ^ w.y ^ w.z ^ w.w;
         }
-        if (!tier_wait(ld_acquire(stop))) break;
+        if (!tier_wait(__ldcv(stop))) break;   // the step-9: .cv refresh class (the per-step re-check)
     }
     if (acc == 0x9e3779b9u) ctl->w[(size_t) kCtlWords * 10 + 1] = acc;   // keeps the reads (never in practice)
 }

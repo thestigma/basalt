@@ -78,7 +78,7 @@ __device__ __forceinline__ void e2m1x8_bf16x2_via_f16(unsigned w, unsigned (&h)[
     for (int i = 0; i < 4; ++i) {
         const unsigned b = (w >> (8 * i)) & 0xFFu;
         const unsigned c0 = b & 7u, c1 = (b >> 4) & 7u;
-        const float v0 = (b & 1u) ? -kE2M1[c0] : kE2M1[c0];
+        const float v0 = (b & 0x08u) ? -kE2M1[c0] : kE2M1[c0];
         const float v1 = (b & 0x80u) ? -kE2M1[c1] : kE2M1[c1];
         asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(h[i]) : "f"(v1), "f"(v0));
     }

@@ -363,13 +363,15 @@ constexpr int GP_AHEAD = 1;   // K / GP_S must be a multiple of 32 GP_AHEAD
 constexpr int GP_S = 8, GP_TT = 64;
 // In: FP32 x (two BF16 terms) or BF16 x (exact: one term); GP_HV the value heads (48 or 32)
 template <class In, int GP_HV>
-__global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
+__global__ void __launch_bounds__(128)
     gdn_gating_proj_kernel(const In* __restrict__ x, const uint16_t* __restrict__ w, const float* __restrict__ dt,
                            const float* __restrict__ ssm_a, float* __restrict__ gate, float* __restrict__ beta, int64_t T,
-                           int64_t K) {
-    namespace cg = cooperative_groups;
+                           int64_t K, float* __restrict__ scratch, unsigned* __restrict__ epoch) {
+    // Adamant: the cluster split-K (map_shared_rank) is sm_90+; the parts ride global scratch with a per-tile
+    // arrival counter (the hc8_gr cta_signal pattern), so a plain grid covers sm_86/sm_89
     constexpr int GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
-    __shared__ __align__(16) float part[GP_TT * GP_LD];
+    __shared__ __align__(16) float part[GP_TT * GP_LD];   // the two float2 writes hit rows warp*16+g and
+                                                           // warp*16+g+8 (g = lane >> 2 in 0..7): max row 63
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, c = lane & 3;
     const int rank = blockIdx.z;
     const int64_t tile0 = (int64_t) blockIdx.x * GP_TT, t0 = tile0 + warp * 16;
@@ -451,23 +453,37 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
         *reinterpret_cast<float2*>(part + (warp * 16 + g) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][0], acc[j][1]);
         *reinterpret_cast<float2*>(part + (warp * 16 + g + 8) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][2], acc[j][3]);
     }
-    cg::cluster_group cluster = cg::this_cluster();
-    cluster.sync();
-    const float* remote[GP_S];
-#pragma unroll
-    for (int q = 0; q < GP_S; ++q) remote[q] = cluster.map_shared_rank(part, q);
-    for (int idx = tid; idx < (GP_TT / GP_S) * GP_HV; idx += 128) {
-        const int tl = rank * (GP_TT / GP_S) + idx / GP_HV, h = idx % GP_HV;
-        float a = 0.f, b = 0.f;
-#pragma unroll
-        for (int q = 0; q < GP_S; ++q) { a += remote[q][tl * GP_LD + h]; b += remote[q][tl * GP_LD + GP_HV + h]; }
+    // R1 FIX: the distributed-smem cluster (map_shared_rank) is sm_90+; the first de-cluster
+    // attempt published per-rank tiles and SPUN on an arrival counter -- but a plain grid
+    // gives NO co-residency guarantee for the GP_S ranks of one tile (clusters did), so the
+    // spin deadlocked under load: 'verify: layer 0 never rang' on the step-9 serve (the same
+    // suspect as #50/#85/#132). The reduction now uses per-element atomicAdd into a
+    // zeroed accumulator -- no inter-CTA wait at all: every rank adds its partial
+    // independently (commutative sum of all GP_S partials per element), and the LAST rank to
+    // arrive (monotonic epoch, zeroed per launch) reduces the tiles into gate/beta and
+    // self-resets the accumulator for the next launch.
+    const int64_t base = (int64_t) blockIdx.x * GP_TT * GP_LD;
+    for (int idx = tid; idx < GP_TT * GP_LD; idx += 128) {
+        const int r = idx / GP_LD, j = idx % GP_LD;
+        atomicAdd(&scratch[base + idx], part[r * GP_LD + j]);
+    }
+    __threadfence();
+    __shared__ unsigned done;
+    if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 1u) + 1u;   // arrival AFTER the adds
+    __syncthreads();
+    if (done != (unsigned) GP_S) return;
+    for (int idx = tid; idx < GP_TT * GP_HV; idx += 128) {
+        const int tl = idx / GP_HV, h = idx % GP_HV;
         const int64_t t = tile0 + tl;
         if (t >= T) continue;
+        const float a = scratch[base + (int64_t) tl * GP_LD + h];
+        const float b = scratch[base + (int64_t) tl * GP_LD + GP_HV + h];
         const float v = a + dt[h];
         gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
         beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
     }
-    cluster.sync();   // no block leaves while another still reads its partial sums
+    // self-reset the accumulator AFTER the reduce loop's reads (one CTA per tile owns them)
+    for (int idx = tid; idx < GP_TT * GP_LD; idx += 128) scratch[base + idx] = 0.f;
 }
 
 }  // namespace
