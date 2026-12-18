@@ -293,58 +293,12 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
         if (kt != pc.kn - 1) continue;   // the piece's next stage
         const Seg sg = p.seg[pc.si];
         const int g = lane >> 2, q = lane & 3, c2 = 2 * q;
-        // a token's 16-byte runs of columns: the quad transposes its pairs so a lane stores an 8-column group (BF16) or
-        // half of one (FP32) at once; every lane takes part, a token past the end stores nothing
-        const bool bf = p.epi == (int) Epilogue::StoreBF16;
-        const bool wide = !skc && p.part == nullptr && sg.wide;
+        (void) q;   // the quad transposition's lane index: only the excised smem-scale wide path used it
 #pragma unroll
         for (int mt = 0; mt < C::MT; ++mt)
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int tk = pc.tok0 + wtk * C::WTOK + mt * 16 + g + h * 8;
-                if (wide) {
-                    // a token or row past the end takes a defined scale: its copy was skipped
-                    const float sa = tk < p.ntok ? sc_tok[wtk * C::WTOK + mt * 16 + g + h * 8] : 0.0f;
-                    const int rw = pc.row0 + wrw * C::WROW;
-                    float2 v[C::MR];
-#pragma unroll
-                    for (int mr = 0; mr < C::MR; ++mr) {
-                        const float2 swv = rw + mr * 8 < sg.rows
-                                               ? *reinterpret_cast<const float2*>(sc_row + wrw * C::WROW + mr * 8 + c2)
-                                               : make_float2(0.0f, 0.0f);
-                        v[mr] = make_float2(i8_value(acc[mt][mr][2 * h], sa, swv.x), i8_value(acc[mt][mr][2 * h + 1], sa, swv.y));
-                    }
-                    static_assert(C::MR % 4 == 0, "the BF16 runs store four row pairs at a time");
-                    if (bf) {
-#pragma unroll
-                        for (int j = 0; j < C::MR; j += 4) {
-                            unsigned w[4];
-#pragma unroll
-                            for (int i = 0; i < 4; ++i) {
-                                const __nv_bfloat162 b = __floats2bfloat162_rn(v[j + i].x, v[j + i].y);
-                                w[i] = *reinterpret_cast<const unsigned*>(&b);
-                            }
-                            quad_transpose(w, q);
-                            const int r = rw + (j + q) * 8;
-                            if (tk >= p.ntok || r >= sg.rows) continue;
-                            *reinterpret_cast<uint4*>(static_cast<__nv_bfloat16*>(sg.dst) + (int64_t) tk * sg.ld + r) =
-                                make_uint4(w[0], w[1], w[2], w[3]);
-                        }
-                    } else {
-#pragma unroll
-                        for (int j = 0; j < C::MR; j += 2) {
-                            const bool odd = (q & 1) != 0;
-                            const float2 v0 = v[j], v1 = v[j + 1], send = odd ? v0 : v1;
-                            const float2 got =
-                                make_float2(__shfl_xor_sync(0xffffffffu, send.x, 1), __shfl_xor_sync(0xffffffffu, send.y, 1));
-                            const float4 o = odd ? make_float4(got.x, got.y, v1.x, v1.y) : make_float4(v0.x, v0.y, got.x, got.y);
-                            const int r = rw + (j + odd) * 8 + 4 * (q >> 1);
-                            if (tk >= p.ntok || r >= sg.rows) continue;
-                            *reinterpret_cast<float4*>(static_cast<float*>(sg.dst) + (int64_t) tk * sg.ld + r) = o;
-                        }
-                    }
-                    continue;
-                }
                 if (tk >= p.ntok) continue;
                 if (skc) {   // the share's exact sums, added in any order (int32): i8_finish stores the total
                     int* prow = p.sk + (int64_t) (tk - p.sk_tok0 * C::BT) * sg.rows;
@@ -367,12 +321,12 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
                     }
                     continue;
                 }
-                const float sa = sc_tok[wtk * C::WTOK + mt * 16 + g + h * 8];
+                const float sa = p.a_scale[tk];   // the de-TMA epilogue reads the global scales (no smem copy ring)
 #pragma unroll
                 for (int mr = 0; mr < C::MR; ++mr) {
                     const int r = pc.row0 + wrw * C::WROW + mr * 8 + c2;
                     if (r >= sg.rows) continue;   // the segment's last tile past its rows
-                    const float2 swv = *reinterpret_cast<const float2*>(sc_row + wrw * C::WROW + mr * 8 + c2);
+                    const float2 swv = *reinterpret_cast<const float2*>(sg.scale + r);
                     i8_store2(sg.dst, sg.ld, tk, r,
                               make_float2(i8_value(acc[mt][mr][2 * h], sa, swv.x), i8_value(acc[mt][mr][2 * h + 1], sa, swv.y)),
                               p.epi);

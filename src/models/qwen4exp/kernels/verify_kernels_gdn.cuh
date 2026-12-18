@@ -488,7 +488,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // predicate, so the commit fell through to the re-check below, skipped the prefetch this kernel's
     // range loop then touches in L2, and the loop spun). Bare == stop_value means "seen" everywhere;
     // the host's dm_note release (UINT32_MAX) is 'seen' too (the step-9 v100 class).
-    auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u) || w == stop_value || w == 0xffffffffu; }
+    auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u) || w == stop_value || w == 0xffffffffu; };
     uint32_t v = ld_acquire(stop);
     for (const unsigned long long t0 = globaltimer(); !tier_wait(v) && v != stop_value && globaltimer() - t0 < kLazyPfWaitNs;
          v = ld_acquire(stop))
