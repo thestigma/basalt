@@ -19,6 +19,19 @@
 #include <string>
 
 namespace basalt::kernels {
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+// the sm_86/sm_89 carve-out (the fp8_a8_gemm_stub pattern): mx_mma.cuh's e4m3x2_half2 emits
+// mma.sync...e4m3 (sm_89+), so the MXFP8/BF16 tensor-core MMVQ TUs are not instantiated below
+// sm_89; type 46 refuses at the engine_run load gate, and type 30 rows have no in-tree sm_86
+// caller -- the stubs keep the link with a loud failure if either is ever reached.
+void native_mxfp8_mmvq(const void*, const void*, float*, int, int, int, void*) {
+    throw std::runtime_error("native MXFP8 MMVQ requires sm_89+ (this build excludes the E4M3 tensor-core kernels)");
+}
+void native_bf16_mmvq(const void*, const void*, float*, int, int, int, void*) {
+    throw std::runtime_error("native BF16 MMVQ requires sm_89+ (this build excludes the MX tensor-core kernels)");
+}
+#else
 namespace {
 
 constexpr int kMxBlock = 132;   // block_mxfp8: 4 UE8M0 scales, then 128 E4M3 codes
@@ -159,5 +172,7 @@ void native_mxfp8_mmvq(const void* weights, const void* x_q8_1, float* y, int n_
 void native_bf16_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
     launch<30>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
+
+#endif   // __CUDA_ARCH__ < 890 carve-out
 
 }  // namespace basalt::kernels
