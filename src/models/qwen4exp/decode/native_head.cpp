@@ -69,7 +69,20 @@ bool NativeHead::load(const std::vector<std::string>& shards, const ModelFile& m
         err = "native head requires positive int32 dimensions and whole 256-value rows";
         return false;
     }
-    if (mf.meta().get("head_i8") != nullptr) return load_i8(mf, n_in, n_out, reads, err);
+    if (mf.meta().get("head_i8") != nullptr) {
+#if BASALT_CUDA_CC < 90
+        // The int8 head's prefill reads ride i8_gemm's wide/planes epilogue (i8p_head.cu passes planes=true),
+        // which this sm_86/sm_89 port excises with v0.8.0's TMA scale ring -- the de-TMA hybrid has no
+        // decode_planes stage, so a planes pack would decode garbage at the lm-head. Refuse at load with the
+        // named reason (same policy as the 40/46 FP4/MXFP8 expert refusal in engine_run.cpp); the sm_86 planes
+        // re-derivation is a tracked expanded-scope objective (0.8.0 port-run/bug-index.md).
+        err = "head_i8: the pack's int8 head needs v0.8.0's TMA scale-ring prefill, which this sm_86/sm_89 "
+              "build excludes; rebuild the pack without the head_i8 section (BF16/Q8_0 head)";
+        return false;
+#else
+        return load_i8(mf, n_in, n_out, reads, err);
+#endif
+    }
     try {
         // The architecture is the metadata shard's; output.weight comes from whichever shard holds it (shard 2
         // of Unsloth's UD-Q4_K_XL, whose shard 1 holds no tensor).  GgufModel refuses a duplicate across shards.
