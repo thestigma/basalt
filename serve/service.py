@@ -604,6 +604,14 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+        if markup_retried is not None:
+            done["tool_markup_retry"] = markup_retried
+        if hold.armed and declared:                        # the reply the client got ends in markup that is no call
+            tail_markup = dead_markup_tail(hold.reply_text())
+            if tail_markup is not None:
+                done["unread_tool_markup"] = {"reason": tail_markup[1],
+                                              "chars": len(hold.reply_text()) - tail_markup[0],
+                                              "names": markup_names(hold.reply_text()[tail_markup[0]:])[:3]}
         # RB2 armed checkpoint 1/3 (12-16, Sol-6.2 plan): THE PRIMARY chat-path terminal exit (the live
         # lane exits HERE -- :2579 is a secondary tail). The earlier `done end=...` print proves the
         # service reached cleanup, not that this event left; the adapter receipt (openai_chunks) and the
