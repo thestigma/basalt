@@ -165,6 +165,14 @@ if(MSVC)
   target_compile_options(mmq PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/bigobj>)
 endif()
 target_link_libraries(mmq PUBLIC ggml_quants core ${_gpu_runtime_target})
+if(BASALT_CUDA_CC LESS 89)
+  # Adamant: prefill_mxfp8 (src/prefill/moe_mxfp8.cu) needs the sm_89+ e4m3 block-scaled tensor
+  # cores and stays excluded like prefill_fp4; v0.8.0's moe_mmq.cu still references the four
+  # mxfp8:: entries its kMxfp8==46 dispatches call -- the stubs fail loudly (unreachable in
+  # practice: the qwen4exp engine_run start check refuses type 46 layers at load, so mmq_plan()
+  # .mx8_any is never true on this build)
+  target_sources(mmq PRIVATE src/prefill/moe_mxfp8_stub.cpp)
+endif()
 # multi-GPU: a second card's share of a prompt chunk's routed experts, on the MMQ products
 add_library(peer_share STATIC src/prefill/peer_share.cpp)
 target_include_directories(peer_share PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})

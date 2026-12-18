@@ -59,6 +59,9 @@
       (const cublasLtMatmulAlgo_t* algo, cublasLtMatmulAlgoConfigAttributes_t attr, void* buf, size_t sizeInBytes,        \
        size_t* sizeWritten),                                                                                              \
       (algo, attr, buf, sizeInBytes, sizeWritten))                                                                        \
+    X(1, cublasLtMatmulAlgoConfigSetAttribute,                                                                            \
+      (cublasLtMatmulAlgo_t* algo, cublasLtMatmulAlgoConfigAttributes_t attr, const void* value, size_t sizeInBytes),     \
+      (algo, attr, value, sizeInBytes))                                                                                   \
     X(1, cublasLtMatmulAlgoGetHeuristic,                                                                                  \
       (cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t operationDesc, cublasLtMatrixLayout_t Adesc,                    \
        cublasLtMatrixLayout_t Bdesc, cublasLtMatrixLayout_t Cdesc, cublasLtMatrixLayout_t Ddesc,                          \

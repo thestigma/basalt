@@ -54,6 +54,10 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/dense_sk.cu
   src/models/qwen4exp/kernels/dense_sk_q8.cu
   src/models/qwen4exp/kernels/qsa_dec_attn.cu
+  src/models/qwen4exp/kernels/qsa_prompt_attn.cu
+  src/models/qwen4exp/kernels/qsa_prompt_union.cu
+  src/models/qwen4exp/kernels/dec_moe_peer_t_m0.cu
+  src/models/qwen4exp/kernels/dec_moe_peer_t_m1.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
   src/models/qwen4exp/kernels/hc_fused_a3b.cu
