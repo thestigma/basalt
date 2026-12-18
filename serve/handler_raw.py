@@ -147,6 +147,10 @@ class RawRoutes:
                 elif kind == "ping":
                     yield None, None
                 elif kind == "done":
+                    # RB2 armed checkpoint 2/3 (12-18, PB6): the raw path's adapter receipt of the terminal
+                    # done event -- mirrors openai.py's chat-path stamp so both paths emit the 5-event chain.
+                    print(f"[server] rb2: fid={x.get('fid', '')} cid={self.live.id} adapter-received-done "
+                          f"finish={x['finish']} n={x['completion_tokens']}", flush=True)
                     yield None, (x, "".join(text))
 
         def chunk(text_piece, finish=None):
@@ -242,7 +246,14 @@ class RawRoutes:
                 if kind == "piece":
                     text.append(x)
                 elif kind == "done":
+                    # RB2 armed checkpoint 2/3 (12-18, PB6): the raw path's adapter receipt (see pieces()).
+                    print(f"[server] rb2: fid={x.get('fid', '')} cid={self.live.id} adapter-received-done "
+                          f"finish={x['finish']} n={x['completion_tokens']}", flush=True)
                     done = x
+            # RB2 armed checkpoint 3/3 (12-18, PB6): the collector returned to the route -- mirrors
+            # handler_chat.py's chat-path stamp; the _json write logs 3/3b on both paths.
+            print(f"[server] rb2: fid={done.get('fid', '') if done else ''} cid={self.live.id} collect-returned",
+                  flush=True)
             return "".join(text), done
 
         if not kobold_stream:
