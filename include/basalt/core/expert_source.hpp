@@ -57,11 +57,14 @@ inline constexpr uint64_t kNoCacheComplement = ~uint64_t{0};
 
 /// Build compact offsets for experts absent from both the primary GPU cache and an optional second GPU tier.
 /// Kept CPU-only so selection and byte accounting can be tested without initializing a GPU.
+/// `expert_bytes`, when given ([layer * n_expert + expert]), packs each expert's exact size instead of the layer's slot
+/// stride; the offsets stay the experts' places in the compact copy.
 bool make_cache_complement_plan(
     int64_t n_layers, int64_t n_expert, const std::vector<uint64_t>& layer_blob_bytes,
     const std::vector<std::pair<int32_t, int32_t>>& primary_gpu_pairs,
     const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs,
-    std::vector<uint64_t>& offsets, uint64_t& bytes, std::string& err);
+    std::vector<uint64_t>& offsets, uint64_t& bytes, std::string& err,
+    const std::vector<uint64_t>* expert_bytes = nullptr);
 
 /// Resolve one blob through the compact copy when present, otherwise preserve its exact mapped-file fallback.
 const uint8_t* cache_complement_blob_or_fallback(
@@ -86,6 +89,19 @@ int64_t choose_resident_room(const std::vector<uint64_t>& slot_bytes, uint64_t b
 /// when it holds every expert of the complement (`complement_bytes`), so nothing is left to the files; otherwise 0,
 /// and the budget keeps the hottest experts it holds with no lend region.
 uint64_t budget_lend_room(uint64_t budget_bytes, uint64_t complement_bytes);
+
+/// The lend region's room for a budget: budget_lend_room, except that the derived 45% roof (`derived_roof`, not a
+/// --resident-budget-gib) keeps no lend region when the experts run on more than one card (`peer_start`): the peer
+/// cards' expert streams are created after the pin and need the RAM the region would take.
+uint64_t complement_lend_room(bool derived_roof, bool peer_start, uint64_t budget_bytes, uint64_t complement_bytes);
+
+/// The share of total RAM a page-locked arena's roof allows (pinned_arena_roof).
+inline constexpr uint64_t kPinnedArenaRoofPercent = 45;
+
+/// The most one page-locked arena may take: the RAM room the machine offers, capped at kPinnedArenaRoofPercent of its
+/// total RAM (0 total: no cap). The complement, the adaptive swaps' places and the prompt path's lend region all count
+/// against it.
+uint64_t pinned_arena_roof(uint64_t room, uint64_t total_ram);
 
 /// The adaptive tier swapped `in` into a GPU slot and `out` out of it: `out` takes `in`'s place in the compact copy
 /// (the caller copies out's bytes there).  False, and nothing changed, unless `in` is in the copy and `out` is not.
@@ -150,9 +166,6 @@ public:
 
     /// The DEVICE address of a pinned, mapped blob (the GPU can read it over PCIe), or null.
     virtual const uint8_t* device_alias(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return nullptr; }
-    /// Changes whenever an expert's RAM place (so its `device_alias`) may have changed: a swap's exchange, a spare
-    /// place landing or freed, a RAM home, the top-up.  The places move only between verify windows.
-    virtual uint64_t places_generation() const { return 0; }
     /// A file-backed source: start reading this expert's pages now (it will be needed by the CPU); no-op elsewhere.
     virtual void prefetch(int64_t layer, int64_t expert) { (void) layer; (void) expert; }
     /// A file-backed source: queue the read of these experts' file pages now (a helper thread issues it, the caller
@@ -183,7 +196,8 @@ public:
 
 /// Queues in `reads` the copies of the pairs' blobs into the cache's slots (`slots[i]` for `pairs[i]`) on `device`: a
 /// blob the source holds in the file is read with the pass, one held in RAM is copied from there after the pass's reads.
-/// The cache counts the slots as filled.
+/// Either way the blob's bytes count as placed on `device`: the complement's reads of the GPU cache's experts count
+/// nothing, so a card's copies of them are counted here.  The cache counts the slots as filled.
 bool plan_cache_slots(LoadPlan& reads, ExpertSource& src, ExpertCache& cache, int device, const std::pair<int32_t, int32_t>* pairs,
                       const int32_t* slots, int64_t n, std::string& err);
 
@@ -262,6 +276,9 @@ public:
     /// `budget_bytes` = `kResidentWhatFits` is that path sized by the RAM alone (ram_tier_room of the available RAM and
     /// the headroom) - the soft --resident-experts mode's second try when the whole complement does not fit; false when
     /// not even one expert fits.
+    /// `budget_bytes` = 0 with `pin` and a `rank`: the room is derived from available RAM, capped at 45% of total
+    /// RAM, and experts are taken in rank order to that room; false when not even one expert fits. With no rank,
+    /// a pinned budget-0 start keeps the whole complement, as before.
     static constexpr uint64_t kResidentWhatFits = ~0ull;
     bool pin_cache_complement(
         const ExpertCache& cache, std::string& err, bool pin = true,
@@ -276,7 +293,8 @@ public:
         LoadPlan& reads, const ExpertCache& cache, std::string& err, bool pin = true,
         const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs = {}, int64_t lend_from_slot = -1,
         uint64_t headroom_bytes = 8ull << 30, uint64_t budget_bytes = 0,
-        const std::vector<std::pair<int32_t, int32_t>>* rank = nullptr, bool allow_empty = false);
+        const std::vector<std::pair<int32_t, int32_t>>* rank = nullptr, bool allow_empty = false,
+        bool peer_start = false);
     bool finish_complement(bool unbuffered, std::string& err);
     /// The bytes of a planned copy its step registers with the driver once its reads have landed (0 when there is none
     /// or it is registered): a tier sized before then leaves their mapping free (pin_mapping_bytes).
@@ -334,8 +352,8 @@ public:
     // Call between verify windows (the pool reads the offsets during one).
     void set_spares(int64_t n) { spares_want_ = n; }
     int64_t spares_free() const { return (int64_t) spare_free_.size(); }
-    /// A free place for `layer`'s blob (its host address; `off` its offset), or nullptr.
-    uint8_t* spare_take(int64_t layer, uint64_t& off);
+    /// A free place for `layer`'s blob (or `expert`'s exact v8 size when `expert >= 0`), or nullptr.
+    uint8_t* spare_take(int64_t layer, uint64_t& off, int64_t expert = -1);
     /// `out` (held by no place) is read from the place at `off` from now on.
     bool spare_land(int64_t layer, int64_t out, uint64_t off);
     /// `in`'s place is free (it is resident on the GPU now).
@@ -390,7 +408,6 @@ public:
     bool pinned(int64_t layer, int64_t expert) const override;
     bool file_extent(int64_t layer, int64_t expert, int& fd, uint64_t& offset) const override;
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override;
-    uint64_t places_generation() const override { return places_gen_; }
     bool pcie_layer(int64_t layer) const override;
     bool copy_blob(int64_t layer, int64_t expert, uint8_t* dst) override;
     /// Blobs touched, for the driver to report.  With `h = 0` this is `48 * k` per token and the number is only
@@ -402,6 +419,16 @@ private:
     mutable std::unique_ptr<AdviseWorker> advise_worker_;
     mutable std::once_flag advise_once_;
     const uint8_t* mapped_blob(int64_t layer, int64_t expert) const;
+    /// The blob's exact bytes, and its offset in the mapped section: per expert for a v8 layer, else the slot stride.
+    uint64_t blob_bytes_at(int64_t layer, int64_t expert) const {
+        return expert_bytes_.empty() ? layer_blob_bytes_[(size_t) layer]
+                                     : expert_bytes_[(size_t) layer * (size_t) n_expert_ + (size_t) expert];
+    }
+    uint64_t blob_off_at(int64_t layer, int64_t expert) const {
+        return layer_offsets_[(size_t) layer] +
+               (expert_bytes_.empty() ? (uint64_t) expert * layer_blob_bytes_[(size_t) layer]
+                                      : expert_off_[(size_t) layer * (size_t) n_expert_ + (size_t) expert]);
+    }
     /// The blob's bytes from the mapped file into `dst`.
     bool copy_from_files(int64_t layer, int64_t expert, uint8_t* dst) const;
     static constexpr uint64_t kNoComplement = detail::kNoCacheComplement;
@@ -416,6 +443,8 @@ private:
     int64_t n_expert_ = 0;
     uint64_t mapped_bytes_ = 0;
     std::vector<uint64_t> layer_offsets_, layer_blob_bytes_;
+    /// v8: [layer * n_expert + expert] exact bytes and offsets inside the layer; empty for a uniform model.
+    std::vector<uint64_t> expert_bytes_, expert_off_;
     void* complement_arena_ = nullptr;
     const uint8_t* complement_host_ = nullptr;
     RamAllocation complement_allocation_;
@@ -482,9 +511,9 @@ private:
     int64_t xstage_cap_ = 0;
     uint64_t xstage_blob_ = 0;
     int64_t exchanges_ = 0;
-    uint64_t places_gen_ = 0;   ///< places_generation
     int64_t spares_want_ = 0;
-    std::vector<std::pair<uint64_t, uint64_t>> spare_free_;   // (offset, bytes) of free places
+    std::vector<std::pair<uint64_t, uint64_t>> spare_free_;   // (offset, capacity bytes) of free places
+    std::unordered_map<uint64_t, uint64_t> spare_cap_;        // offset -> true slot capacity while taken or landed
     std::atomic<int64_t> file_reads_{0};
     int64_t reads_ = 0;
     int fd_ = -1;

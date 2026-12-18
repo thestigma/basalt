@@ -1,11 +1,14 @@
 #include "startup.hpp"
 #include "arguments.hpp"
+#include "doctor.hpp"
 #include "help.hpp"
 #include "serve.hpp"
 
+#include "basalt_version.h"
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
+#include "basalt/model/flag_table.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/platform/system.hpp"
@@ -27,7 +30,7 @@ std::optional<int> resolve_adapter(const std::string& path, const model::ModelAd
                                    program::PackIdentity& identity, bool quiet = false) {
     basalt::core::ModelFile file;
     std::string err;
-    if (!file.open(path, err) || !file.load_meta(err)) {
+    if (!file.open(path, err, true) || !file.load_meta(err)) {
         if (quiet) return std::nullopt;
         basalt::log::error("basalt", "--model: %s", err.c_str());
         return 2;
@@ -68,7 +71,7 @@ void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
     std::string err;
     std::vector<uint8_t> text;
     basalt::core::Json vocab;
-    if (!file.open(o.model, err) || !file.load_meta(err) || !basalt::core::read_range(file.range("tokenizer/vocab.json"), text, err) ||
+    if (!file.open(o.model, err, true) || !file.load_meta(err) || !basalt::core::read_range(file.range("tokenizer/vocab.json"), text, err) ||
         !basalt::core::parse_json((const char*) text.data(), text.size(), vocab, err)) {
         basalt::log::warn("basalt", "the pack's vocabulary cannot be read (%s): no end-of-turn or turn token", err.c_str());
         return;
@@ -111,13 +114,12 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "--list-flags") == 0) {   // the server's flag check: before anything touches CUDA
-        static const char* const kFlags[] = {
-#include "engine_flags.inc"
-        };
-        for (const char* flag : kFlags) std::printf("%s\n", flag);
+        for (const char* flag : model::built_flag_names()) std::printf("%s\n", flag);
         return 0;
     }
     if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "doctor") == 0) return doctor_subcommand(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "config") == 0) return config_subcommand(argc, argv);
     basalt::platform::install_crash_handler();
     // if memory runs out the kernel ends this process first, not the rest of the machine
     basalt::platform::prefer_oom_victim();
@@ -159,7 +161,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         }
         basalt::core::ModelFile file;
         std::string ferr;
-        const bool file_ok = !o.model.empty() && file.open(o.model, ferr) && file.load_meta(ferr);
+        const bool file_ok = !o.model.empty() && file.open(o.model, ferr, true) && file.load_meta(ferr);
         basalt::program::grammar::set_tool_form(file_ok ? adapter->tool_form(file) : adapter->tool_form());
         basalt::program::grammar::set_reply_form(file_ok ? adapter->reply_form(file) : adapter->reply_form());
     }
@@ -168,6 +170,12 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     // reads beside windows loads every kernel up front.  An explicit CUDA_MODULE_LOADING wins.
     if (o.serve && o.batch >= 2 && (adapter == nullptr || adapter->reads_beside(o)) && !module_loading_set)
         basalt::platform::set_env("CUDA_MODULE_LOADING", "EAGER");
+    // cuBLAS allocates a default workspace pool with each handle. A model whose handles all run on workspaces of their
+    // own never uses it, so it gets the smallest pool the cuBLAS guide names. Such a handle keeps that only while it sets
+    // its workspace after every cublasSetStream (which resets the handle to the default pool). An explicit
+    // CUBLAS_WORKSPACE_CONFIG wins.
+    if (adapter != nullptr && adapter->blas_own_workspaces() && std::getenv("CUBLAS_WORKSPACE_CONFIG") == nullptr)
+        basalt::platform::set_env("CUBLAS_WORKSPACE_CONFIG", ":16:8");
     return std::nullopt;
 }
 

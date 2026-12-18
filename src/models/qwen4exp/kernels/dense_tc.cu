@@ -35,23 +35,15 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-namespace basalt::kernels {
-namespace {
+// One translation unit on purpose.  A .cu file is one CUDA module, and a module loads as a whole at the first use of
+// any of its kernels (the engine loads kernels lazily).  The .cuh parts are this file's sections by role, included
+// where the section stands; a part built as a .cu of its own would load at its own first use, which can fall inside
+// a decode window.
 
-constexpr int kMaxCols = 8;
-constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 codes
-
-template<int TYPE> struct Fmt;
-template<> struct Fmt<8> { static constexpr int SB = 272; };   // eight 34-byte Q8_0 blocks
-template<> struct Fmt<12> { static constexpr int SB = 144; };
-template<> struct Fmt<13> { static constexpr int SB = 176; };
-template<> struct Fmt<14> { static constexpr int SB = 210; };
-template<> struct Fmt<23> { static constexpr int SB = 136; };
-template<> struct Fmt<21> { static constexpr int SB = 110; };
-template<> struct Fmt<11> { static constexpr int SB = 110; };
-template<> struct Fmt<42> { static constexpr int SB = 72; };   // four 64-value Q2_0 blocks
-// the int8-row form: a row's codes alone (256 a super-block), its FP32 scale past the matrix's codes, applied to the sum
-template<> struct Fmt<kNativeI8Row> { static constexpr int SB = 256; };
+#include "dense_tc_dot.cuh"
+#include "dense_tc_ring.cuh"
+#include "dense_tc_pair.cuh"
+#include "dense_tc_wide.cuh"
 
 // a staged row of a slot: two super-blocks from the 16-byte unit holding their first byte, padded to an odd number
 // of 16-byte units so the eight rows a load touches fall in different banks
@@ -1343,7 +1335,7 @@ template<int TYPE>
 void launch_tile(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
     const int row_bytes = (n_in / 256) * Fmt<TYPE>::SB;
     const int rs = row_bytes;
-    const int smem = 128 + 8 * 16 * kMaxCols * 4 + 2 * 16 * rs;
+    const int smem = tile_smem_bytes<TYPE>(rs);
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_tile");
     if (!attr[dev].load(std::memory_order_acquire)) {
@@ -1375,15 +1367,19 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
         opt_in_check(cudaFuncSetAttribute(dense_tc_one_kernel<TYPE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_one");
         attr[dev].store(true, std::memory_order_release);
     }
-    // the tiles split by rows over up to twice the SMs: fewer bytes a block, so the copies land sooner
+    // the tiles split by rows over the blocks the SMs hold at once: fewer bytes a block, so the copies land sooner.
+    // Every part still runs the whole tile's mma and column loads, so parts past one wave only add a second wave.
+    const int smem = one_smem_bytes<TYPE, NW>(n_in);
+    int occ = 0;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_one_kernel<TYPE, NW>, NW * 32, smem);
+    if (occ < 1) occ = 1;
     const int ntiles = (n_out + 15) / 16;
     int split = 1;
     // (a one-column window keeps a block a tile: the split's extra blocks only cost it)
     if (ncols > 1)
-        while (split < 8 && ntiles * split * 2 <= 2 * sm_count()) split *= 2;
-    launch_pdl(dense_tc_one_kernel<TYPE, NW>, dim3((unsigned) (ntiles * split)), dim3(NW * 32),
-               (size_t) one_smem_bytes<TYPE, NW>(n_in), s, (const uint8_t*) w, (const uint8_t*) x, y, n_in, n_out,
-               ncols, split);
+        while (split < 8 && ntiles * split * 2 <= occ * sm_count()) split *= 2;
+    launch_pdl(dense_tc_one_kernel<TYPE, NW>, dim3((unsigned) (ntiles * split)), dim3(NW * 32), (size_t) smem, s,
+               (const uint8_t*) w, (const uint8_t*) x, y, n_in, n_out, ncols, split);
 }
 
 // The layout follows the shape alone (never the column count): where every 16-row tile has a block of its own and fits
@@ -1393,26 +1389,18 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
 template<int TYPE>
 DenseTcLayout layout_of(const void* w, int n_in, int n_out) {
     if (one_ok<TYPE>(w, n_in, n_out)) return DenseTcLayout::one;
-    if (TYPE == 21) return DenseTcLayout::none;   // IQ3_S takes only the one-tile path
     if (((uintptr_t) w & 15) == 0 && 2 * 16 * (n_in / 256) * Fmt<TYPE>::SB <= 90 * 1024) return DenseTcLayout::tile;
     return n_in % 1024 == 0 && (n_out + 15) / 16 < sm_count() ? DenseTcLayout::split2 : DenseTcLayout::split1;
 }
 
 template<int TYPE>
 void launch(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+    static_assert(tile_smem_bytes<TYPE>(90 * 1024 / 32) <= 99 * 1024, "two tiles (and the codebook) fit the opt-in");
     const DenseTcLayout l = layout_of<TYPE>(w, n_in, n_out);
-    if (l == DenseTcLayout::one) {
-        launch_one<TYPE, 24>(w, x, y, n_in, n_out, ncols, s);
-        return;
-    }
-    if constexpr (TYPE == 21) {
-        basalt::log::error("basalt", "dense_tc: IQ3_S n_in %d n_out %d needs the one-tile path", n_in, n_out);
-        std::exit(1);
-    } else {
-        if (l == DenseTcLayout::tile) launch_tile<TYPE>(w, x, y, n_in, n_out, ncols, s);
-        else if (l == DenseTcLayout::split2) launch_s<TYPE, 3, 1, 2>(w, x, y, n_in, n_out, ncols, s);
-        else launch_s<TYPE, 3, 1, 1>(w, x, y, n_in, n_out, ncols, s);
-    }
+    if (l == DenseTcLayout::one) launch_one<TYPE, 24>(w, x, y, n_in, n_out, ncols, s);
+    else if (l == DenseTcLayout::tile) launch_tile<TYPE>(w, x, y, n_in, n_out, ncols, s);
+    else if (l == DenseTcLayout::split2) launch_s<TYPE, 3, 1, 2>(w, x, y, n_in, n_out, ncols, s);
+    else launch_s<TYPE, 3, 1, 1>(w, x, y, n_in, n_out, ncols, s);
 }
 
 // the wide int8-row launch (dense_tc_wide_nb_kernel) of one matrix (m1.n_out 0) or a pair; the tree as the shape takes
@@ -1480,11 +1468,11 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 
 bool dense_tc_supported(int t, int n_in) noexcept {
     return n_in > 0 && n_in % 512 == 0 &&
-           (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
+           (t == 12 || t == 13 || t == 14 || t == 23 || t == 21 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
 bool dense_tc_supported(int t, int n_in, int n_out, const void* w) noexcept {
-    if (t == 21) return n_in > 0 && n_in % 512 == 0 && n_out > 0 && one_ok<21>(w, n_in, n_out);
+    if (w == nullptr || n_out < 1 || ((uintptr_t) w & 3) != 0) return false;
     return dense_tc_supported(t, n_in);
 }
 
@@ -1540,6 +1528,13 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
     if (type == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
         dense_sk(w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
         return;
+    }
+    if (type == 8 && ncols > kMaxCols && dense_sk_q8_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
+        const DenseTcLayout lay = layout_of<8>(w, n_in, n_out);
+        if (lay != DenseTcLayout::one || ncols > 16) {
+            dense_sk_q8(lay, w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
+            return;
+        }
     }
     if (ncols > kMaxCols && wide_ok(type, w, x, n_in) && dense_tc_supported(type, n_in, n_out, w)) {
         launch_wide_one(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
@@ -1617,6 +1612,10 @@ void dense_tc_pair(int t0, const void* w0, float* y0, int n_out0, int t1, const 
                    const void* x_q8_1, int n_in, int ncols, void* stream) {
     if (t0 == kNativeI8Row && t1 == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out0, n_out1, w0, w1, x_q8_1)) {
         dense_sk(w0, y0, n_out0, w1, y1, n_out1, x_q8_1, n_in, ncols, stream);
+        return;
+    }
+    if (t0 == 8 && t1 == 8 && ncols > kMaxCols && dense_sk_q8_supported(n_in, ncols, n_out0, n_out1, w0, w1, x_q8_1)) {
+        dense_sk_q8(DenseTcLayout::tile, w0, y0, n_out0, w1, y1, n_out1, x_q8_1, n_in, ncols, stream);
         return;
     }
     if (ncols > kMaxCols && t0 == kNativeI8Row && t1 == kNativeI8Row && wide_ok(t0, w0, x_q8_1, n_in) &&

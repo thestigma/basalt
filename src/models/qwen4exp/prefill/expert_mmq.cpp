@@ -13,7 +13,7 @@ namespace basalt::prefill {
 using namespace detail;
 
 void Prefill::Run::Chunk::Experts::Group::prepare_products() {
-    if (use_mmq) {
+    if (use_mmq || mx8_l) {
         // the layer's activations as q8_1 rows in expert order, straight from `mixed`
         mmq::quantize(m.mixed32(T, m.cs), m.src_dev, m.Xq, mmq_gt, N, N, T * K, m.cs);
         // each group's rows: absolute bounds (gate/up reads the layer's rows), relative ones (down

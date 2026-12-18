@@ -1,4 +1,4 @@
-# QFN (Qwen3.8-Flash-Next) targets. Per-file flags (--use_fast_math) are set in CMakeLists.txt by source path.
+# Qwen4 (Qwen3.8 Flash-Next and Qwen4-35B-A3B) targets. Per-file flags (--use_fast_math) are set in the cmake/ modules by source path.
 
 # The model's CUDA kernels: GDN, gated residual, QSA, heads, router, shared expert, verify, KV, control vectors.
 add_library(model_qwen4exp_kernels STATIC
@@ -8,6 +8,8 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/dec_moe_peer_q0_m1.cu
   src/models/qwen4exp/kernels/dec_moe_peer_q1_m0.cu
   src/models/qwen4exp/kernels/dec_moe_peer_q1_m1.cu
+  src/models/qwen4exp/kernels/dec_moe_vram.cu
+  src/models/qwen4exp/kernels/pk_moe.cu
   src/models/qwen4exp/kernels/s_gemv.cu
   src/models/qwen4exp/kernels/router_top10.cu
   src/models/qwen4exp/kernels/rope.cu
@@ -36,14 +38,11 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/fused_gr.cu
   src/models/qwen4exp/kernels/cvec.cu
   src/models/qwen4exp/kernels/qsa_decode_attn.cu
-  src/models/qwen4exp/kernels/qsa_dec_attn.cu
   src/models/qwen4exp/kernels/qsa_dec_fused.cu
   src/models/qwen4exp/kernels/q5k_head.cu
   src/models/qwen4exp/kernels/q6k_head.cu
   src/models/qwen4exp/kernels/q80_proxy.cu
   src/models/qwen4exp/kernels/q80_vhead.cu
-  src/models/qwen4exp/kernels/qsa_prompt_attn.cu
-  src/models/qwen4exp/kernels/qsa_prompt_union.cu
     src/models/qwen4exp/kernels/qsa_topk_part.cu
   src/models/qwen4exp/kernels/fused_gdn.cu
   src/models/qwen4exp/kernels/qsa_select.cu
@@ -51,11 +50,15 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/verify_kernels.cu
   src/models/qwen4exp/kernels/dense_tc.cu
   src/models/qwen4exp/kernels/dense_w8a8.cu
+  src/models/qwen4exp/kernels/i8p_head.cu
   src/models/qwen4exp/kernels/dense_sk.cu
+  src/models/qwen4exp/kernels/dense_sk_q8.cu
+  src/models/qwen4exp/kernels/qsa_dec_attn.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
   src/models/qwen4exp/kernels/hc_fused_a3b.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
+  src/models/qwen4exp/kernels/dmtp_ops.cu
   src/models/qwen4exp/kernels/hc_fp8_mix_stub.cpp
 )
 # Adamant: mid_chain.cu (the persistent GDN-middle kernel, TMA/mbarrier phase hand-off in
@@ -65,14 +68,20 @@ add_library(model_qwen4exp_kernels STATIC
 # Adamant: hc_fp8_mix and its fp8_tma dependency are excluded -- the block-scaled mma and griddepcontrol
 # PTX have no sm_86/sm_89 form (same carve-out as prefill_fp4); the headers stay for the templated host
 # declarations. prefill_i8 is NOT excluded: i8_gemm.cu was re-derived TMA-free (12db732a).
+# v0.8.0 split qsa_prompt_attn/qsa_dec_attn/qsa_prompt_union into an arch-A `model_qwen4exp_prompt_attn`
+# target and added `model_qwen4exp_peer_tiles` + `model_qwen4exp_hc_fp8_mix` (all ${BASALT_CUDA_ARCH_A}-pinned,
+# the e2m1x2 cvt sites): the three TUs stay inside model_qwen4exp_kernels on the sm_86 route (the 0.7.1
+# layout) with the NVFP4 tile branches guarded out; the arch-A targets are not built (see the omit list).
 target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu)
 # v0.7.1's dense_w8a8.cu (the W8A8 head's int8 planes) calls prefill::i8::gemm/gemv_segmented; the reference
 # had no such TU, so the prefill_i8 link edge is new here (the lib is de-TMA sm_86-clean, 12db732a)
 target_link_libraries(model_qwen4exp_kernels PUBLIC prefill_i8)
 
 # The composed layer: layer and session, the verify windows, the MTP drafter, the conversation state.
-add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp src/models/qwen4exp/decode/expert_dispatch.cpp
+add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp src/models/qwen4exp/decode/layer_ops.cpp src/models/qwen4exp/decode/layer_run.cpp src/models/qwen4exp/decode/expert_dispatch.cpp
   src/models/qwen4exp/decode/session.cpp
+  src/models/qwen4exp/decode/session_graphs.cpp
+  src/models/qwen4exp/decode/session_loop.cpp
   src/models/qwen4exp/decode/kv_arena.cpp
   src/models/qwen4exp/decode/layout.cpp
   src/models/qwen4exp/decode/native_head.cpp
@@ -92,7 +101,6 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
   src/models/qwen4exp/decode/verify/hc8.cpp
   src/models/qwen4exp/decode/verify/head_split.cpp
   src/models/qwen4exp/decode/verify/lifecycle.cpp
-  src/models/qwen4exp/decode/verify/pipeline.cpp
   src/models/qwen4exp/decode/verify/profile.cpp
   src/models/qwen4exp/decode/verify/projection.cpp
   src/models/qwen4exp/decode/verify/record.cpp
@@ -114,6 +122,9 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
   src/models/qwen4exp/decode/mtp/conditional.cpp
   src/models/qwen4exp/decode/mtp/prefill.cpp
   src/models/qwen4exp/decode/dflash2.cpp
+  src/models/qwen4exp/decode/dflash2_load.cpp
+  src/models/qwen4exp/decode/dmtp.cpp
+  src/models/qwen4exp/decode/dmtp_load.cpp
   src/models/qwen4exp/decode/mtp/context.cpp
   src/models/qwen4exp/decode/mtp/draft.cpp
   src/models/qwen4exp/decode/mtp/stores.cpp
@@ -152,4 +163,4 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/combine.cpp
   src/models/qwen4exp/prefill/handoff.cpp)
 target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
-target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
+target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 cublas_library ${_gpu_runtime_target})

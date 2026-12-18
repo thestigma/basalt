@@ -1,5 +1,6 @@
-// src/models/qwen4exp/decode/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
+// src/models/qwen4exp/decode/session.cpp - the session's state layout, KV mapping, zeroing and copying.
 #include "basalt/models/qwen4exp/decode/session.hpp"
+#include "session_internal.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
@@ -30,14 +31,6 @@ namespace {
 constexpr uint64_t SESSION_STATE_ALIGN = 256;
 
 uint64_t align_up(uint64_t n, uint64_t a) { return (n + a - 1) / a * a; }
-
-/// The floats one GDN layer's recurrent + conv state needs.  `gdn_buffers_bytes` carves them for ONE layer and
-/// `GdnBuffers::state`/`conv_state` point INTO that carve, so a session with 36 GDN layers has to give each one
-/// its own - they cannot share, because the recurrence is the whole point.
-uint64_t gdn_state_floats(const ModelGeometry& g) {
-    return (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
-           (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
-}
 
 }  // namespace
 
@@ -136,6 +129,10 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 }
 
 uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi) {
+    return slot_state_bytes(g, max_cells, layer_lo, layer_hi, qsa_kv_elastic() > 0);
+}
+
+uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi, bool elastic_kv) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
@@ -144,7 +141,7 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
     const int64_t gdn_n = std::max<int64_t>((layer_hi - layer_lo) - std::max<int64_t>(q_hi - q_lo, 0), 0);
     uint64_t n = 0;
     n += align_up((uint64_t) gdn_n * gdn_state_floats(g) * 4, SESSION_STATE_ALIGN);
-    if (g.n_qsa_layers() > 0) n += align_up((uint64_t) q_n * qsa_state_bytes(g, max_cells, false), SESSION_STATE_ALIGN);
+    if (g.n_qsa_layers() > 0) n += align_up((uint64_t) q_n * qsa_state_bytes(g, max_cells, false, 0, elastic_kv), SESSION_STATE_ALIGN);
     n += align_up(ple_hist_bytes(), SESSION_STATE_ALIGN);
     return n + 4096;
 }
@@ -252,6 +249,17 @@ uint64_t session_kv_bytes_for(const SessionState& s, int64_t cells) {
     return b;
 }
 
+uint64_t session_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi, bool solo, uint64_t gran,
+                                int64_t cells) {
+    if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
+    if (layer_lo < 0) layer_lo = 0;
+    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
+    const int64_t states = std::max<int64_t>(layer_hi / I - layer_lo / I, g.n_qsa_layers() > 0 ? 1 : 0);   // the session's qsa_alloc
+    uint64_t b = qsa_kv_floor_bytes(g, max_cells, states, solo, gran, cells);
+    if (!solo) b += KvArena::array_bytes(slot_state_bytes(g, max_cells, layer_lo, layer_hi, true), 0, 1, max_cells, 0, gran, cells);
+    return b;
+}
+
 uint64_t session_kv_mapped_bytes(const SessionState& s) {
     uint64_t b = 0;
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j)
@@ -276,6 +284,14 @@ bool session_kv_unmap(SessionState& s, int64_t cells, std::string& err) {
     for (KvArena* a : s.kv_extra)
         if (!a->unmap(cells, err)) return false;
     return true;
+}
+
+uint64_t session_kv_unmap_bytes(const SessionState& s, int64_t cells) {
+    uint64_t b = 0;
+    for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j)
+        if (const KvArena* a = s.qsa_states[s.qsa_ord0 + j].kv_arena) b += a->unmap_bytes(cells);
+    for (const KvArena* a : s.kv_extra) b += a->unmap_bytes(cells);
+    return b;
 }
 
 void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, void* stream) {

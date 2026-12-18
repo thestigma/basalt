@@ -21,6 +21,8 @@
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 
 #include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/kernels/f16_bits.hpp"
+#include "basalt/kernels/q8_1_finite.hpp"
 
 namespace basalt::prefill {
 using models::qwen4exp::kFlash;

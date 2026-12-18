@@ -14,7 +14,8 @@ from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.frontend import ChatTemplate, forced_call, tool_choice_of  # noqa: E402
 from serve.handler import serve  # noqa: E402
-from serve.service import REASONING_WRAP_UP, Service  # noqa: E402
+from serve.service_core import REASONING_WRAP_UP  # noqa: E402
+from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,8 +35,8 @@ class CallingEngine(MockEngine):
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
         self.prompts.append(list(ids))
         prompt = self.tok.decode(ids)
-        if prompt.endswith("<function="):
-            text = "search>\n" + ARGS
+        if prompt.endswith("<tool_call>\n"):
+            text = "<function=search>\n" + ARGS
         elif prompt.endswith("<function=search>\n"):
             text = ARGS
         elif prompt.endswith("</think>\n\n"):
@@ -83,7 +84,7 @@ class Parsing(unittest.TestCase):
         tools = [{"name": "a"}, {"name": "b"}]
         self.assertEqual(forced_call("auto", tools), (tools, None))
         self.assertEqual(forced_call("none", tools), (None, None))
-        self.assertEqual(forced_call("required", tools), (tools, "<tool_call>\n<function="))
+        self.assertEqual(forced_call("required", tools), (tools, "<tool_call>\n"))
         self.assertEqual(forced_call("required", tools[:1]), (tools[:1], "<tool_call>\n<function=a>\n"))
         self.assertEqual(forced_call({"type": "tool", "name": "b"}, tools), (tools, "<tool_call>\n<function=b>\n"))
         for value, given in (("required", None), ({"type": "tool", "name": "c"}, tools)):
@@ -119,7 +120,7 @@ class Base(unittest.TestCase):
         return "search the web" in self.tok.decode(self.engine.prompts[0])
 
     def opening(self, name):
-        return "<tool_call>\n<function=" + (name + ">\n" if name else "")
+        return "<tool_call>\n" + (f"<function={name}>\n" if name else "")
 
 
 class OpenAI(Base):
@@ -180,7 +181,7 @@ class OpenAI(Base):
         finish, calls, reasoning = self.call_of(*self.chat(tool_choice="required", reasoning_budget_tokens=20), False)
         self.assertEqual((finish, calls), ("tool_calls", [("search", {"q": "2+2"})]))
         first, second = self.engine.prompts
-        extra = self.tok.encode(REASONING_WRAP_UP + "<tool_call>\n<function=", parse_special=True)
+        extra = self.tok.encode(REASONING_WRAP_UP + "<tool_call>\n", parse_special=True)
         self.assertEqual(second, first + self.tok.encode(CallingEngine.THOUGHT[:20]) + extra)
 
     def test_auto_absent_and_none_leave_it_to_the_model(self):

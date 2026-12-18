@@ -56,6 +56,9 @@ struct MmqPlan {
     bool any = false, fallback = true;
     std::vector<char> layer;                   // per layer: MMQ
     size_t gu_max = 0, d_max = 0;
+    // MXFP8 experts at N x FF (gate, up and down): the FP8 block-scaled tensor cores at every chunk size (expert_mx8.cpp)
+    bool mx8_any = false;
+    std::vector<char> mx8;                     // per layer
 };
 
 // A peer card slower than the main one takes the rows of routed-only chunks up to this size, no more.

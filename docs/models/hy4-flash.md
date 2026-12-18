@@ -76,7 +76,8 @@ The `hy4flash` architecture (code in `src/models/hy4flash`): 42 layers over four
 - **Context:** `--max-context` from 1,024 up to 1,048,576, default 8,192. The 12 sparse layers keep a row of every position;
   the window layers' rings do not grow.
 - **Cache precision:** `--kv fp16` (default) keeps the rows in fp16; `--kv fp8` stores vLLM's 656-byte FP8 row
-  ([precision](../precision/hy4-flash.md#attention-caches)). With the pooled indexer keys, a position takes:
+  ([precision](../precision/hy4-flash.md#attention-caches)); `--kv f32` keeps the sparse layers' rows in fp32, twice `fp16`'s.
+  With the pooled indexer keys, a position takes:
 
   | | Per position | 128K | 256K | 1M |
   | --- | ---: | ---: | ---: | ---: |
@@ -141,10 +142,10 @@ basalt hy4flash: drafter: 5 layers reading target layers 25..41, 0.66 GiB on the
 
 ## Parallel slots
 
-Slots come from the KV pool, up to 64 ([continuous batching](../architecture/continuous.md)); `--max-running N` (the server's
-`max-running`) caps them. An idle slot holds
+Slots come from the KV pool: one request runs at a time unless `--max-running N` (the server's `max-running`) asks for up to 64
+([continuous batching](../architecture/continuous.md)). An idle slot holds
 nothing: its rings, logits and drafter are made with its first position and go with its last. The busy slots decode together
-in batch windows of up to 64 rows, the experts of a window asked of the tier once for all its rows, so an expert's weights are
+in batch windows of 8 rows a slot up to 64 (sized for N at start), the experts of a window asked of the tier once for all its rows, so an expert's weights are
 read once for every row that routed to it. A prompt reads alone, the other slots waiting between its chunks (its chunks lend
 the expert tier and the CPU pool). With experts in RAM a row's expert can run on the card in a batch and on the CPU alone, so
 a request's tokens are not guaranteed the same alone and batched (as DeepSeek's).

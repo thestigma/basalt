@@ -3,6 +3,7 @@
 // Built WITHOUT fast math, like fused_gr.cu, so the hc arithmetic below is fused_gr.cu's expressions compiled the
 // same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
 // operations are spelled out as the flush-to-zero PTX instructions that build emits.
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/core/diag.hpp"
@@ -77,38 +78,10 @@ static_assert(CN_XOFF + MAXT * CN_W * 4 <= SMEM, "cn item fits");
 static_assert(32 * (4 * LR + 16) + 128 + 4 * 32 * 16 * 2 + (MAXT * (LR + 8) + 3 * MAXT * 4 * 32) * 4 + 10240 + 3 * (2 * 512 + 20) * 4 <= SMEM,
               "an 8-bit mma up slice of 32 columns with its B fragments and the top-10's dry run");
 
-// One q8_1 block (iq_kernels.cu's block_q8_1) and its q8_1_store: lane i holds value i of block ib.
-struct HcQ81 {
-    half2 ds;
-    int8_t qs[32];
-};
-__device__ __forceinline__ void hc_q8_1_store(float xi, HcQ81* __restrict__ y, int ib, int lane) {
-    float amax = fabsf(xi), sum = xi;
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-        sum += __shfl_xor_sync(0xffffffffu, sum, o);
-    }
-    const float d = q8_1_finite(amax / 127.0f);
-    y[ib].qs[lane] = q8_1_quant(xi, d, amax);
-    if (lane == 0) y[ib].ds = q8_1_ds(d, sum);
-}
-
-// The int8-row form's q8_1 blocks (x and lo, in a tile and in a wide window alike): d as q8_1_store's, each code
-// round(x * (1 / d)) with the block's one correctly rounded reciprocal
-__device__ __forceinline__ float hc_q8_inv(float d) { return d != 0.0f ? __frcp_rn(d) : 0.0f; }
-__device__ __forceinline__ int8_t hc_q8_code(float xi, float inv) {
-    const float q = roundf(xi * inv);
-    return (int8_t) (q > 127.0f ? 127.0f : q < -127.0f ? -127.0f : q);
-}
-__device__ __forceinline__ void hc_q8_1_store_i8(float xi, HcQ81* __restrict__ y, int ib, int lane) {
-    float amax = fabsf(xi);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-    const float d = q8_1_finite(amax / 127.0f);
-    y[ib].qs[lane] = hc_q8_code(xi, hc_q8_inv(d));
-    if (lane == 0) y[ib].ds = q8_1_ds(d, 0.0f);   // (the sum: no reader)
-}
+#include "hc_fused_common.cuh"
+#include "hc_fused_prims.cuh"
+#include "hc_fused_i8.cuh"
+#include "hc_fused_kernel.cuh"
 
 // native_quantize_q8_1's arithmetic (its file is built with --use_fast_math: approximate flush-to-zero divisions)
 __device__ __forceinline__ float div_approx_ftz(float a, float b) {
@@ -1879,18 +1852,11 @@ bool hc8_view(const void* w, Hc8View& v) {
     return true;
 }
 
-void hc8_dequant_bf16(const Hc8View& v, int64_t row0, int64_t n, uint16_t* out, void* stream) {
-    if (n <= 0) return;
-    const int64_t units = n * v.cols / 8;
-    hc8_dequant_bf16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (cudaStream_t) stream>>>(v.q, v.s, v.cols, v.srow,
-                                                                                              row0, n, out);
-}
+#include "hc_fused_wide.cuh"
+#include "hc_fused_wide_hc8.cuh"
+#include "hc_fused_hc8.cuh"
 
-size_t hc8_bytes() {
-    std::lock_guard<std::mutex> lk(g_hc8_mu);
-    return g_hc8_bytes;
-}
-#endif
+namespace basalt::kernels {
 
 #ifdef HC_FUSED_VARIANT
 bool hc_fused_supported_a3b() { return dev_info().ok; }
@@ -1922,7 +1888,8 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
         (a.w_router && (!a.logits || !a.ids || !a.weights)) || (a.apply && a.inj_prev == a.inject_out) ||
         (a.pub_ctr && (!a.w_router || !a.xq)) ||
         (a.w_gate_sh && (!a.w_router || !a.gate_sh || (reinterpret_cast<uintptr_t>(a.w_gate_sh) & 15u) != 0)) ||
-        (a.xq_sh && !a.w_router) || (a.c_parts && (!a.apply || !a.c_w || a.c_k < 1 || a.c_k > 16))) {
+        (a.xq_sh && !a.w_router) || (a.c_parts && (a.T != 1 || !a.apply || !a.c_w || a.c_k < 1 || a.c_k > 16)) ||
+        ((a.i8_down == nullptr) != (a.i8_up == nullptr))) {
         basalt::log::error("basalt", "hc_fused_read: invalid arguments or unsupported device");
         std::exit(1);
     }
@@ -1964,7 +1931,7 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
     L.cns = L.cnp + CN_PART;
     L.lg64 = d.lg + (size_t) L.slot * MAXT * NE;
     L.nu = a.xq != nullptr && a.w_router == nullptr ? CN_MIN_NU : 0;   // whole q8_1 blocks
-    launch_pdl(kKernels[g_dbg != nullptr ? 1 : 0][a.T - 1], dim3((unsigned) L.nb), dim3(THREADS), (size_t) SMEM,
+    launch_pdl(kKernels[a.i8_down != nullptr ? 1 : 0][g_dbg != nullptr ? 1 : 0][a.T - 1], dim3((unsigned) L.nb), dim3(THREADS), (size_t) SMEM,
                (cudaStream_t) stream, L);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -2026,6 +1993,87 @@ static void hc_fused_read_wide(const HcFusedArgs& a, void* stream) {
     }
 }
 
+// A wide window in the 8-bit copy form (hc8): the stages as kernels over the whole window, matching hc_fused_read_tile
+// bit for bit.
+static void hc_fused_read_wide_hc8(const HcFusedArgs& a, void* stream) {
+    const DevInfo& d = dev_info();
+    const cudaStream_t s = (cudaStream_t) stream;
+    if (!d.ok || a.T > kHcMaxWindow || !a.R || !a.R_out || !a.w_norm || !a.w_down || !a.w_up || !a.lo || !a.rs ||
+        !a.mixed || !a.xn || (a.w_inject && !a.inject_out) || (a.apply && (!a.bo_prev || !a.inj_prev)) ||
+        (a.w_router && (!a.logits || !a.ids || !a.weights)) || (a.apply && a.inj_prev == a.inject_out) ||
+        (a.w_gate_sh && (!a.w_router || !a.gate_sh || (reinterpret_cast<uintptr_t>(a.w_gate_sh) & 15u) != 0)) ||
+        (a.xq_sh && !a.w_router)) {
+        basalt::log::error("basalt", "hc_fused_read: invalid arguments for a wide 8-bit read");
+        std::exit(1);
+    }
+    HcLaunch L{};
+    L.a = a;
+    HcFusedArgs& h = L.a;
+    {
+        bool q8 = false;
+        if (h.q_down == nullptr) {
+            q8 = hc8_lookup(a.w_down, &h.q_down, &h.s_down) && hc8_lookup(a.w_up, &h.q_up, &h.s_up) &&
+                 (a.w_inject == nullptr || hc8_lookup(a.w_inject, &h.q_inject, &h.s_inject));
+        } else {
+            q8 = h.q_up != nullptr && h.s_down != nullptr && h.s_up != nullptr &&
+                 (a.w_inject == nullptr || (h.q_inject != nullptr && h.s_inject != nullptr));
+        }
+        if (!q8) {
+            basalt::log::error("basalt", "hc_fused_read: the matrices need their 8-bit copies (hc8_prepare)");
+            std::exit(1);
+        }
+        if (a.w_inject == nullptr) h.q_inject = nullptr;
+    }
+    CUtensorMap maps[6];
+    if (!cn_maps(h, maps)) {
+        basalt::log::error("basalt", "hc_fused_read: the tensor maps of the 8-bit matrices failed");
+        std::exit(1);
+    }
+    std::memcpy(L.tm, maps, sizeof L.tm);
+    char* base = d.wide + (size_t) g_wide_slot * kWideSlotBytes;
+    g_wide_slot = (g_wide_slot + 1) % kWideSlots;
+    WideArgs W{};
+    W.cnp = reinterpret_cast<float*>(base + kWideXq);
+    W.cns = reinterpret_cast<float*>(base + kWideXq + kWideCnp);
+    const int T = a.T;
+    W.x_early = T <= 32 || T > 64;
+    const int max_tiles = (T + MAXT - 1) / MAXT;
+    const int XT = CN_HS * max_tiles >= d.sms ? MAXT : std::max(1, std::min(MAXT, (T + std::max(1, d.sms / CN_HS) - 1) / std::max(1, d.sms / CN_HS)));
+    const int full = T / XT, rest = T - full * XT;
+    if (full > 0) launch_pdl(kWideX8[XT - 1], dim3(CN_HS, (unsigned) full), dim3(THREADS), (size_t) SMEM, s, L, W, 0);
+    if (rest > 0) launch_pdl(kWideX8[rest - 1], dim3(CN_HS, 1), dim3(THREADS), (size_t) SMEM, s, L, W, full * XT);
+    if (T <= 32) {
+        launch_pdl(hc_wide_down_hc8_kernel<32>, dim3(LR / 32, CN_HS, (unsigned) ((T + 7) / 8)),
+                   dim3(THREADS), (size_t) 0, s, h.q_down, h.s_down, h.xn, W, T);
+    } else if (LR % 128 == 0 && T >= 160) {
+        constexpr int RB_HI = LR % 128 == 0 ? 128 : 64;
+        launch_pdl(hc_wide_down_hc8_kernel<RB_HI>, dim3(LR / RB_HI, CN_HS, (unsigned) ((T + 7) / 8)),
+                   dim3(THREADS), (size_t) 0, s, h.q_down, h.s_down, h.xn, W, T);
+    } else {
+        launch_pdl(hc_wide_down_hc8_kernel<64>, dim3(LR / 64, CN_HS, (unsigned) ((T + 7) / 8)),
+                   dim3(THREADS), (size_t) 0, s, h.q_down, h.s_down, h.xn, W, T);
+    }
+    launch_pdl(hc_wide_lo_hc8_kernel, dim3((unsigned) T), dim3(THREADS), (size_t) 0, s, L, W);
+    if (T <= 16) {
+        launch_pdl(hc_wide_upmix_hc8_kernel<1, 1>, dim3(N / 32, (unsigned) ((T + 7) / 8)), dim3(THREADS), (size_t) 0, s, L);
+    } else {
+        launch_pdl(hc_wide_upmix_hc8_kernel<2, 1>, dim3(N / 32, (unsigned) ((T + 15) / 16)), dim3(THREADS), (size_t) 0, s, L);
+    }
+#ifndef HC_FUSED_VARIANT
+    if (h.w_router != nullptr) {
+        const int rfull = T / MAXT, rrest = T - rfull * MAXT;
+        if (rfull > 0) launch_pdl(kWideRouter[MAXT - 1], dim3(NRT, (unsigned) rfull), dim3(THREADS), (size_t) 0, s, L, 0);
+        if (rrest > 0) launch_pdl(kWideRouter[rrest - 1], dim3(NRT, 1), dim3(THREADS), (size_t) 0, s, L, rfull * MAXT);
+        launch_pdl(hc_wide_top10_kernel, dim3((unsigned) ((T + WARPS - 1) / WARPS)), dim3(THREADS), (size_t) 0, s, L);
+    }
+#endif
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "hc_fused_read (wide hc8): %s", cudaGetErrorString(e));
+        std::exit(1);
+    }
+}
+
 // A window of more tokens than a tile (MAXT: the tokens' x rows share one CTA's shared memory) runs as one read per tile
 // of MAXT tokens, each with its own counter set; every token's outputs are independent of the tile it is in.  The tiles
 // run side by side: a tile's CTAs take the SMs the previous tile's leave (programmatic launch), and each tile waits on
@@ -2062,6 +2110,10 @@ void HC_FUSED_READ(const HcFusedArgs& a, void* stream) {
     }
     if (LR == THREADS && a.i8_down != nullptr && a.i8_up != nullptr && a.w_router == nullptr && a.pub_ctr == nullptr) {
         hc_fused_read_wide(a, stream);
+        return;
+    }
+    if (a.i8_down == nullptr && a.i8_up == nullptr && a.pub_ctr == nullptr && a.T <= kHcMaxWindow) {
+        hc_fused_read_wide_hc8(a, stream);
         return;
     }
     if (a.T > kHcMaxWindow || a.pub_ctr != nullptr) {

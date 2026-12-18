@@ -82,13 +82,17 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     // conv, gates, recurrence, gated norm and the output's q8_1 in dec_gdn_rec's one or two launches; at
     // 2/3 the z projection runs on the side stream beside the recurrence (gdn_window.hpp)
     {
-    // a batch window may take the fused recurrence where the qkv and z projections are one pair launch
+    // a batch window may take the fused recurrence where the qkv and z projections are one pair launch.  It runs each
+    // segment from its own state, and a segment holds at most kVerifySegMaxT rows, so a batch window of any width takes
+    // it: the unfused chain rounds a row differently, and a slot's tokens would depend on how many rows the other slots
+    // put in the window
     const bool pair_ok = kernels::dense_tc_pair_supported(wqkv->native_type, wg->native_type, (int) N) &&
                          ((uintptr_t) wqkv->native_data & 15) == 0 && ((uintptr_t) wg->native_data & 15) == 0;
-    const int gdnf = ((!v_.batch_rec_ || pair_ok) && dec_gdn_rec_supported((int) N) && n <= kVerifySegMaxT) ? dec_gdnf_mode() : 0;
+    const int gdnf = ((!v_.batch_rec_ || pair_ok) && dec_gdn_rec_supported((int) N) && (v_.batch_rec_ || n <= kVerifySegMaxT))
+                         ? dec_gdnf_mode() : 0;
     auto rec = [&](const DecRecArgs& ra_in) {
         if (v_.batch_rec_) {
-            dec_gdn_rec_seg(ra_in, v_.segb_, (size_t) gi * gdn_floats, n, n, cs);
+            dec_gdn_rec_seg(ra_in, v_.segb_, (size_t) gi * gdn_floats, n, std::min(n, kVerifySegMaxT), cs);
 #if BASALT_CUDA_CC < 90
             // RB1: the segmented SPLIT kernel writes raw o (v_.y_), not the Q8_1 yq (v_.xq_) --
             // without this norm launch the batch branch returns with xq_ stale and out_proj()

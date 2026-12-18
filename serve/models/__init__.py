@@ -4,6 +4,8 @@ The server picks one from the model file's architecture; a file of an unknown ar
 """
 from __future__ import annotations
 
+from serve import frontend
+
 
 CHAT_PROTOCOL_KEY = "tokenizer.chat_protocol"      # the pack's gguf_kv key naming the protocol its chat is written in
 PROTOCOL_PRETOKENIZERS = {"qwen4": "qwen4"}         # a pre-tokenizer only one chat protocol's models use -> that protocol
@@ -17,6 +19,7 @@ def chat_protocol(kv: dict) -> str | None:
 
 class Dialect:
     name = ""
+    uses_template_source = True             # template() reads the supplied Jinja source
     stop_texts: tuple[str, ...] = ()        # texts that end the model's turn
     reasoning_close = ""                    # closes thinking the model left open, or that repeats one token
     reasoning_wrap_up = ""                  # closes thinking that reached its budget: a short wrap-up, then the close
