@@ -66,6 +66,10 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/hc_fp8_mix_stub.cpp
   src/models/qwen4exp/kernels/mid_chain_stub.cpp
 )
+# v0.8.0's root-relative quoted includes ('kernels/cuda/fp4_cvt.cuh' in qsa_prompt_attn.cu:8,
+# qsa_prompt_union.cu:16, expert_tile.cuh:25 -- the arch-A targets' convention) resolve through the
+# repo src/ dir on the single sm_86 kernels target (the root CMakeLists carries only include/)
+target_include_directories(model_qwen4exp_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 # Adamant: mid_chain.cu (the persistent GDN-middle kernel, TMA/mbarrier phase hand-off in
 # attn_chain_kernel.cuh) stays excluded below sm_89 AND above: the verify path re-derivation (step 5,
 # 518b3173's deltas) removed every mid_chain reference, so no stub is needed.
