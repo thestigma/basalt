@@ -5,7 +5,6 @@
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/core/diag.hpp"
-#include "basalt/kernels/wait_abort.hpp"   // the step-9: wait_abort_code_of / kWait* on the scattered device hunks
 #include "basalt/log.hpp"
 
 #include <type_traits>
