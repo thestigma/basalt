@@ -1,6 +1,6 @@
 # basalt: a local inference engine for one NVIDIA GPU.
 cmake_minimum_required(VERSION 3.24)
-# The compute capability defaults by target architecture (120 on x86-64, 121 on Arm64), which is known only after
+# The compute capability defaults to 89 (the Ada/Ampere port of Basalt), which is known only after
 # project(): cmake/target_arch.cmake sets it there when the caller named none.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(_basalt_cuda_arch_default ON)
@@ -77,9 +77,10 @@ endif()
 # the CUDA language gives the .cu compile rules but not the imported targets, so the runtime is brought in explicitly
 # for the host-side programs that call it themselves
 find_package(CUDAToolkit REQUIRED)
-# Main kernels (NVFP4 tensor cores, TMA, Blackwell instructions) compile for sm_120 only.
-# When PEER_ADA or PEER_AMPERE is enabled, peer kernels (Q8_1/Q2_0 expert rows, standard CUDA) additionally
-# compile for sm_89 (Ada) or sm_86 / sm_80 (Ampere) so a non-Blackwell card can serve as the expert tier.
+# Main kernels compile for one Ada/Ampere capability (sm_89 or sm_86, BASALT_CUDA_CC), checked by
+# cmake/target_arch.cmake. Blackwell-only paths (NVFP4 tensor cores, TMA, sm_120a instructions) are
+# excluded by the sm_8x guards; the PEER_ADA/PEER_AMPERE options are inert on this port (the main
+# arch already is 86/89).
 # cmake/target_arch.cmake has checked CMAKE_CUDA_ARCHITECTURES: one capability, 12.0 or 12.1 (BASALT_CUDA_CC).
 message(STATUS "basalt: CUDA arch ${CMAKE_CUDA_ARCHITECTURES}")
 # The CUDA runtime is linked statically everywhere (CUDA code takes it so by default, CMAKE_CUDA_RUNTIME_LIBRARY), so a
@@ -110,6 +111,10 @@ if(WIN32)
     string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:preprocessor")
   endif()
 endif()
+# the step-9 v125 (GLM 5.3 round-8 §Q3.1): -lineinfo costs no optimization, only line tables --
+# a compute-sanitizer '========= Invalid' record then carries the FILE:LINE of the faulting
+# instruction inside the kernel, which usually ends the hunt without the node-walk correlation.
+string(APPEND CMAKE_CUDA_FLAGS " -lineinfo")
 
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)

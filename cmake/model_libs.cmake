@@ -268,14 +268,19 @@ add_library(model_gemma4 STATIC src/models/gemma4/adapter.cpp src/models/gemma4/
   src/models/gemma4/session_prompt.cpp src/models/gemma4/session_state.cpp src/models/gemma4/vision.cpp src/models/gemma4/vision_encoder.cpp
   src/models/gemma4/experts.cpp)
 target_include_directories(model_gemma4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
-target_link_libraries(model_gemma4 PUBLIC model engine_session gemma4_kernels expert_tier tiers session_core kernels kernels_cpu window_gemm prefill_fp8 prefill_fp4 prefill_mxfp8 core
+target_link_libraries(model_gemma4 PUBLIC model engine_session gemma4_kernels expert_tier tiers session_core kernels kernels_cpu window_gemm core
   vision_cuda ${_gpu_runtime_target})
+if(NOT BASALT_CUDA_CC LESS 89)   # Adamant: below sm_89 the FP8/FP4/MXFP8 libs are not built
+  target_link_libraries(model_gemma4 PUBLIC prefill_fp8 prefill_fp4 prefill_mxfp8)
+endif()
 if(BUILD_TESTING)
+  if(NOT BASALT_CUDA_CC LESS 89)   # Adamant: the parity test needs the sm_89+ MXFP8 lib
   add_executable(gemma4_kernels_parity src/models/gemma4/kernels/kernels_parity.cpp
                  src/models/gemma4/kernels/kernels_parity_experts.cpp)
   target_include_directories(gemma4_kernels_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(gemma4_kernels_parity PRIVATE gemma4_kernels kernels prefill_mxfp8 ${_gpu_runtime_target})
   basalt_gpu_test(NAME gemma4_kernels_parity COMMAND gemma4_kernels_parity)
+  endif()
   add_executable(gemma4_vision_test src/models/gemma4/vision_test.cpp src/models/gemma4/vision.cpp)
   target_include_directories(gemma4_vision_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(gemma4_vision_test PRIVATE vision_core warnings)
@@ -308,7 +313,10 @@ add_library(model_inkling2 STATIC src/models/inkling2/adapter.cpp src/models/ink
   src/models/inkling2/dspark.cpp src/models/inkling2/dspark_batch.cpp src/models/inkling2/dspark_hook.cpp src/models/inkling2/dflash2.cpp src/models/inkling2/dflash2_hook.cpp src/models/inkling2/draft_vocab.cpp src/models/inkling2/spill.cpp
   src/models/inkling2/cpu_experts.cpp)
 target_include_directories(model_inkling2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
-target_link_libraries(model_inkling2 PUBLIC model tokenizer engine_session inkling2_kernels tiers session_core kernels kernels_cpu window_gemm mmq prefill_fp4 prefill_mxfp8 prefill_q8 core vision_cuda ${_gpu_runtime_target})
+target_link_libraries(model_inkling2 PUBLIC model tokenizer engine_session inkling2_kernels tiers session_core kernels kernels_cpu window_gemm mmq core vision_cuda ${_gpu_runtime_target})
+if(NOT BASALT_CUDA_CC LESS 89)   # Adamant: below sm_89 the FP4/MXFP8/Q8 libs are not built
+  target_link_libraries(model_inkling2 PUBLIC prefill_fp4 prefill_mxfp8 prefill_q8)
+endif()
 if(BUILD_TESTING)
   add_executable(inkling2_kernels_parity src/models/inkling2/kernels/kernels_parity.cpp
                  src/models/inkling2/kernels/kernels_parity_batch.cpp
@@ -337,17 +345,21 @@ if(BUILD_TESTING)
   target_include_directories(inkling2_dspark_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(inkling2_dspark_parity PRIVATE inkling2_kernels kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME inkling2_dspark_parity COMMAND inkling2_dspark_parity)
+  if(NOT BASALT_CUDA_CC LESS 89)   # Adamant: needs the sm_89+ FP4 lib
   add_executable(inkling2_dflash2_parity src/models/inkling2/kernels/dflash2_parity.cpp
                  src/models/inkling2/kernels/dflash2_parity_top16.cpp)
   target_include_directories(inkling2_dflash2_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(inkling2_dflash2_parity PRIVATE inkling2_kernels kernels window_gemm prefill_fp4 ${_gpu_runtime_target})
   basalt_gpu_test(NAME inkling2_dflash2_parity COMMAND inkling2_dflash2_parity)
+  endif()
+  if(NOT BASALT_CUDA_CC LESS 89)   # Adamant: needs the sm_89+ FP4/Q8 libs
   add_executable(inkling2_prompt_parity src/models/inkling2/kernels/prompt_parity.cpp
                  src/models/inkling2/kernels/prompt_parity_attention.cpp
                  src/models/inkling2/kernels/prompt_parity_experts.cpp)
   target_include_directories(inkling2_prompt_parity PRIVATE ${_gpu_include_directories})
   target_link_libraries(inkling2_prompt_parity PRIVATE inkling2_kernels kernels mmq prefill_q8 window_gemm prefill_fp4 ggml_quants ${_gpu_runtime_target})
   basalt_gpu_test(NAME inkling2_prompt_parity COMMAND inkling2_prompt_parity)
+  endif()
   add_executable(inkling2_pretok_test src/models/inkling2/pretok_test.cpp src/models/inkling2/pretok_inkling2.cpp)
   target_include_directories(inkling2_pretok_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
   target_link_libraries(inkling2_pretok_test PRIVATE tokenizer)
@@ -432,7 +444,10 @@ add_library(dense STATIC src/dense/model.cpp src/dense/model_planes.cpp src/dens
   src/dense/session_decode.cpp src/dense/session_draft.cpp src/dense/session_prompt.cpp src/dense/session_state.cpp
   src/dense/stage.cpp src/dense/stage_chain.cpp src/dense/stage_prompt_split.cpp)
 target_include_directories(dense PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
-target_link_libraries(dense PUBLIC model session_core kernels window_gemm mmq prefill_fp4 prefill_fp8 core warnings ${_gpu_runtime_target})
+target_link_libraries(dense PUBLIC model session_core kernels window_gemm mmq core warnings ${_gpu_runtime_target})
+if(NOT BASALT_CUDA_CC LESS 89)   # Adamant: below sm_89 the FP4/FP8 libs are not built (the dense stack's F8/NVFP4 windows fall to the Q8 and BF16 forms)
+  target_link_libraries(dense PUBLIC prefill_fp4 prefill_fp8)
+endif()
 add_library(model_qwen35 STATIC src/models/qwen35/adapter.cpp src/models/qwen35/loaded.cpp src/models/qwen35/memory_plan.cpp)
 target_include_directories(model_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(model_qwen35 PUBLIC model tokenizer dense core ${_gpu_runtime_target})

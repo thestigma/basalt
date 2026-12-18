@@ -112,6 +112,7 @@
     "expert-profile": {"type": ["string", "number"], "description": "Which experts start in VRAM."},
     "tokens": {"type": ["string", "number"], "description": "The prompt as token ids."},
     "tokens-file": {"type": ["string", "number"], "description": "The prompt as token ids."},
+    "ple-gguf": {"type": ["string", "number"], "description": "The GGUF that carries the n-gram (PLE) table: empty reads it from the model file, which otherwise serves it."},
     "ple-io": {"type": ["string", "number"], "description": "Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it."},
     "ple-row-cache": {"type": ["string", "number"], "description": "Qwen4-35B-A3B. Bounded cache of fetched n-gram rows, 90 bytes each."},
     "ple-inflight": {"type": ["string", "number"], "description": "Qwen4-35B-A3B. Outstanding SSD reads of the n-gram table with `ple-io direct`."},

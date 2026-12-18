@@ -60,6 +60,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
   src/models/qwen4exp/kernels/hc_fp8_mix_stub.cpp
+  src/models/qwen4exp/kernels/mid_chain_stub.cpp
 )
 # Adamant: mid_chain.cu (the persistent GDN-middle kernel, TMA/mbarrier phase hand-off in
 # attn_chain_kernel.cuh) stays excluded below sm_89 AND above: the verify path re-derivation (step 5,
