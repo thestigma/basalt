@@ -343,7 +343,15 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            # RB2 armed checkpoint 3/3b (12-16): entry/exit + byte count around the HTTP body write -- if
+            # collect-returned fired but write-end is absent (or both fire yet the client still hangs),
+            # the localization is the HTTP write/framing layer, not the engine or the adapter.
+            if code == 200:
+                print(f"[server] rb2: http-write-begin bytes={len(body)}", flush=True)
+                self.wfile.write(body)
+                print(f"[server] rb2: http-write-end bytes={len(body)}", flush=True)
+            else:
+                self.wfile.write(body)
 
         def _died(self, e) -> str:
             """An engine error's message; the restart hint applies while the server runs."""
