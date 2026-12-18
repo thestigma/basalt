@@ -77,6 +77,15 @@ if(_qwen4exp_cuobjdump)
     core kernels kernels_tile window_gemm fp8_tma mmq
     prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
     model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+  # Adamant: the sm_86 build excludes fp8_tma/prefill_fp4/prefill_mxfp8/prefill_q8
+  # (the >= 89 guard regions) and never splits model_qwen4exp_hc_fp8_mix out of
+  # model_qwen4exp_kernels -- drop absent targets so $<TARGET_FILE:> only names built
+  # archives (their cubins cannot contribute stack frames this build lacks anyway)
+  foreach(_archive IN LISTS _qwen4exp_kernel_archives)
+    if(NOT TARGET ${_archive})
+      list(REMOVE_ITEM _qwen4exp_kernel_archives ${_archive})
+    endif()
+  endforeach()
   set(_qwen4exp_stack_inputs)
   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
     list(APPEND _qwen4exp_stack_inputs "$<TARGET_FILE:${_archive}>")
