@@ -160,6 +160,10 @@ public:
     /// The peer expert tier the window drives itself (persistent kernel, mapped rings) instead of the pool launching it
     /// per layer.  Before init.
     void set_peer(PeerExperts* peer) { peer_ = peer; }
+    /// Before init: the window's main stream outranks other streams' kernels (a prompt read running beside the windows).
+    /// (the step-9 v57/v58/v61 chain; serve/verify.cpp's solo-lane call -- the 0.7.1 declaration re-applied to the
+    /// v0.8.0 header, which kept main_high_ (:519) but lost the setter in the restructure)
+    void set_main_priority(bool high) { main_high_ = high; }
     /// A further peer card's expert tier, served like the first by a persistent kernel of its own (its own ring,
     /// doorbell and done word); only with the device-planned MoE tail.  Before init, after set_peer.
     void add_peer(PeerExperts* peer) { xpeers_.push_back(peer); }
