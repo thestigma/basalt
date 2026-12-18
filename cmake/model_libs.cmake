@@ -73,19 +73,14 @@ find_program(_qwen4exp_cuobjdump NAMES cuobjdump
   HINTS "${CUDAToolkit_BIN_DIR}" NO_DEFAULT_PATH NO_CACHE)
 if(_qwen4exp_cuobjdump)
   # qwen4exp and the shared CUDA archives it links into basalt. The linked-binary test checks coverage.
+  # Adamant: the sm_86 build excludes fp8_tma/prefill_fp4/prefill_mxfp8/prefill_q8 (the >= 89
+  # guard regions) and never splits model_qwen4exp_hc_fp8_mix out of model_qwen4exp_kernels --
+  # measure the archives this build really links (the same CUDA-bearing set the arch-A list
+  # names, minus the five exclusions; empty INPUTS fails the probe 'No CUDA artifacts to scan')
   set(_qwen4exp_kernel_archives
-    core kernels kernels_tile window_gemm fp8_tma mmq
-    prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
-    model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
-  # Adamant: the sm_86 build excludes fp8_tma/prefill_fp4/prefill_mxfp8/prefill_q8
-  # (the >= 89 guard regions) and never splits model_qwen4exp_hc_fp8_mix out of
-  # model_qwen4exp_kernels -- drop absent targets so $<TARGET_FILE:> only names built
-  # archives (their cubins cannot contribute stack frames this build lacks anyway)
-  foreach(_archive IN LISTS _qwen4exp_kernel_archives)
-    if(NOT TARGET ${_archive})
-      list(REMOVE_ITEM _qwen4exp_kernel_archives ${_archive})
-    endif()
-  endforeach()
+    core kernels kernels_tile window_gemm mmq
+    prefill_i8 vision_cuda
+    model_qwen4exp_kernels model_qwen4exp_prefill model_qwen4exp_moe_fused)
   set(_qwen4exp_stack_inputs)
   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
     list(APPEND _qwen4exp_stack_inputs "$<TARGET_FILE:${_archive}>")
