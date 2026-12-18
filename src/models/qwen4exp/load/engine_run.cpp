@@ -337,6 +337,22 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         };
         for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
             const auto& f = lay.fmt[(size_t) l];
+            // FP4 (40) and MXFP8 (46) expert types: the arch-A prefill TUs (expert_fp4.cpp/expert_mx8.cpp,
+            // prefill_fp4/prefill_mxfp8) are excluded below sm_89, so this build cannot plan or run them;
+            // refuse at the same per-layer gate as the other unsupported formats (the layout's mx8 plan
+            // would otherwise reach the FP16 path without its buffers). 44/45 fail native_fmt's CPU
+            // validation already.
+            if (f.gu_type == 40 || f.gu_type == 46 || f.up_type == 40 || f.up_type == 46 ||
+                f.d_type == 40 || f.d_type == 46) {
+                char msg[224];
+                std::snprintf(msg, sizeof msg, "layer %lld's experts are %s%s%s/%s (ggml types %d/%d/%d): the FP4/MXFP8 "
+                                               "expert kernels need sm_89+; this build excludes them",
+                              (long long) l, basalt::ggml_type_name((uint32_t) f.gu_type),
+                              f.up_type != f.gu_type ? "+" : "",
+                              f.up_type != f.gu_type ? basalt::ggml_type_name((uint32_t) f.up_type) : "",
+                              basalt::ggml_type_name((uint32_t) f.d_type), f.gu_type, f.up_type, f.d_type);
+                return fatal_start_error(msg);
+            }
             // the EXL3 / STQ-PAIR1 types are covered by exl3_expert_supported only: the other models' checks must not
             // accept them (native_fmt: gate, up and down are all EXL3/STQ or none)
             const bool exl3 = is_exl3_fam(f.gu_type);
