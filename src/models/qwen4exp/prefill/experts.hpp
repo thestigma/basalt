@@ -184,6 +184,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     decltype(Experts::l)& l = experts.l;
     decltype(Experts::lay)& lay = experts.lay;
     decltype(Experts::use_mmq)& use_mmq = experts.use_mmq;
+    decltype(Experts::mx8_l)& mx8_l = experts.mx8_l;   // v0.8.0's Group binding (expert_mmq.cpp:16)
     decltype(Experts::mmq_gt)& mmq_gt = experts.mmq_gt;
     decltype(Experts::mmq_dt)& mmq_dt = experts.mmq_dt;
     decltype(Experts::mmq_ut)& mmq_ut = experts.mmq_ut;
