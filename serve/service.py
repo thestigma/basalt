@@ -160,33 +160,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                "reasoning_tokens": 0, "fid": st.get("fid", "")}   # RB2 armed: cancel exit
                 return
-            # batch slots run requests concurrently, so no fifo
-            turn = contextlib.ExitStack()
-            if not getattr(self.engine, "batch", 0):
-                # A request waiting for the single turn sends a keep-alive now and then, so a client with a stream idle
-                # timeout does not abort a healthy queued request; one that left while queued gives its place up.
-                got = False
-                try:
-                    while not got:
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
-                        if got:
-                            turn.callback(self.fifo.release)
-                        elif cancel.is_set():
-                            break
-                        else:
-                            yield "ping", None
-                except BaseException:                    # the consumer closed us at a ping: no longer queued
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    raise
-                if not got:                              # cancelled while queued
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                                   "reasoning_tokens": 0, "fid": st.get("fid", "")}   # RB2 armed: cancel exit
-                    return
             with turn:
                 try:
                     self._start_request(st, rate, par, wait_key, path, ids, max_new)
