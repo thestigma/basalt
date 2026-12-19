@@ -41,6 +41,24 @@ namespace {
 constexpr int kMaxCols = 8;
 constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 codes
 
+// The device's compute-capability major (the file's static-init idiom, as in sm_count() below): the dense_tc
+// kernels' bodies are __CUDA_ARCH__ >= 900 (their #elif arm __trap()s on anything else), so the host gates
+// (dense_tc_supported/wide_ok/dense_tc_pair_supported) must refuse on pre-Hopper too -- the 2048-wide shape's
+// forced bits 2|32 (verify/projection.cpp:26) made an sm_86 build launch the trap kernel (kA3b PB7:
+// 'verify: unspecified launch failure' on the first real request; every other width never forces those bits).
+int device_major() {
+    static const int major = [] {
+        int dev = 0, v = 0;
+        cudaGetDevice(&dev);
+        if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
+        }
+        return v;
+    }();
+    return major;
+}
+
 template<int TYPE> struct Fmt;
 template<> struct Fmt<8> { static constexpr int SB = 272; };   // eight 34-byte Q8_0 blocks
 template<> struct Fmt<12> { static constexpr int SB = 144; };
@@ -1460,7 +1478,7 @@ void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cud
 bool two_ctas(int pb, int n_in) { return 2 * (128 + pb + 16 * (n_in + 16) + 1024) <= 100 * 1024; }
 // the int8-row form takes the wide launch past kMaxCols columns where its tile fits in shared memory
 bool wide_ok(int type, const void* w, const void* x, int n_in) {
-    return type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
+    return device_major() >= 9 && type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
            ((uintptr_t) x & 3) == 0;
 }
 // one matrix: the tree of the layout launch<kNativeI8Row> picks for the shape
@@ -1479,7 +1497,7 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (qsa_mid) includes only the device code
 
 bool dense_tc_supported(int t, int n_in) noexcept {
-    return n_in > 0 && n_in % 512 == 0 &&
+    return device_major() >= 9 && n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
@@ -1560,7 +1578,7 @@ bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
     auto ok = [&](int t) {
         return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
     };
-    if (!ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
+    if (device_major() < 9 || !ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
     const int tb = 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
     return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= 99 * 1024;
 }
