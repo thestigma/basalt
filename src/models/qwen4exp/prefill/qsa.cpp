@@ -318,8 +318,8 @@ bool Prefill::Run::Chunk::qsa(const basalt::kernels::LoopStep& stp, const core::
                     i8::Epilogue::StoreBF16))
         return false;
     if (loop_on)
-        basalt::kernels::loop_lora_add_f16(m.attn_h, (int) ZV, m.bo, (int) N, pass, l,
-                                           basalt::kernels::LoopTarget::kQsaO, (int) T, m.cs);
+        basalt::kernels::loop_lora_add_f16_to_bf16(m.attn_h, (int) ZV, m.bo, (int) N, pass, l,
+                                                   basalt::kernels::LoopTarget::kQsaO, (int) T, m.cs);
     ++qsa_index;
     return true;
 }

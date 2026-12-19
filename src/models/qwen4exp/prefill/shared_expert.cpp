@@ -33,8 +33,8 @@ bool Prefill::Run::Chunk::shared_expert(const basalt::kernels::LoopStep& stp, co
         if (!dense_proj(m.gemm, true, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
             return false;
         if (loop_on)
-            basalt::kernels::loop_lora_add_f16(m.sgate, basalt::kernels::cpu::FF, m.shared, (int) N, pass, l,
-                                               basalt::kernels::LoopTarget::kShDown, (int) T, m.cs);
+            basalt::kernels::loop_lora_add_f16_to_bf16(m.sgate, basalt::kernels::cpu::FF, m.shared, (int) N, pass, l,
+                                                        basalt::kernels::LoopTarget::kShDown, (int) T, m.cs);
     }
     if (gate_done) return true;   // the router's launch computed the scalar gate
     if (wgi->kind != core::WeightKind::Bf16InF32) { err = "prefill: shared gate is not BF16"; return false; }
