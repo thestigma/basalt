@@ -486,16 +486,28 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         basalt::log::warn("basalt pb7", "window T %d pos %lld ar %d lazy %d commit_pend %d in_place %d gs_split %d gs_live %d: lz %s, cs %s",
                           T, (long long) pos0, (int) ar_on(), (int) lazy_on(), (int) commit_pending_, in_place_run_,
                           (int) gs_split_, (int) gs_live_, cudaGetErrorString(lze), cudaGetErrorString(se));
-        // ADAMANT_PB7_MAP=1 (with --profile 1): the mapped stamp word holds the LAST stage the GPU
-        // reached before the async fault -- name it (layer x stamp index) for the kernel filter.
+        // ADAMANT_PB7_MAP=1 (with --profile 1): the mapped stamp word holds the stages the GPU
+        // reached before the async fault -- dump EVERY non-zero entry (layer.stage=t), not just the
+        // max: absent stages read 0 (never published), and a late stamp after the max would expose
+        // an out-of-order branch write.
         if (prof_on_ && prof_ != nullptr && se != cudaSuccess) {
             const int npf = (int) (g.n_layers * kProfPer + 8);
-            int last_i = -1; unsigned long long last_t = 0;
+            int last_i = -1; unsigned long long last_t = 0, nz = 0;
+            std::string dump;
             for (int i = 0; i < npf; ++i)
-                if (prof_[i] > last_t) { last_t = prof_[i]; last_i = i; }
-            if (last_i >= 0)
-                basalt::log::warn("basalt pb7", "last stamp %d (layer %d stage %d) t %llu ns",
-                                  last_i, last_i / (int) kProfPer, last_i % (int) kProfPer, last_t);
+                if (prof_[i]) {
+                    ++nz;
+                    if (prof_[i] > last_t) { last_t = prof_[i]; last_i = i; }
+                    if (nz <= 48) {
+                        char b[48];
+                        std::snprintf(b, sizeof b, " %d.%d=%llu", i / (int) kProfPer, i % (int) kProfPer, prof_[i] % 1000000000ull);
+                        dump += b;
+                    }
+                }
+            basalt::log::warn("basalt pb7", "stamps %llu set, last %d (layer %d stage %d) t %llu ns:%s%s",
+                              nz, last_i, last_i >= 0 ? last_i / (int) kProfPer : -1,
+                              last_i >= 0 ? last_i % (int) kProfPer : -1, last_t, dump.c_str(),
+                              nz > 48 ? " ...truncated" : "");
         }
     }
     gm.mark(-1);

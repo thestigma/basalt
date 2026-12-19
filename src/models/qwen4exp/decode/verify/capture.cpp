@@ -20,7 +20,9 @@ bool Verifier::refresh_ar(std::string& err) {
     const int64_t n = (le_ < 0 ? g_->n_layers : le_) * ne - lb_ * ne;
     int32_t lo = 0;
     for (int64_t i = 0; i < n; ++i) lo = std::min(lo, r[i]);
-    const bool off = lo < 0;
+    // PB7 discriminator (Sol turn-7 step 3): --exp ar_off=1 forces the host-planned doorbell graph even
+    // at full residency (the 'are 100% VRAM resident again' line then never claims zero-doorbell).
+    const bool off = lo < 0 || basalt::core::exp_flag("ar_off", 0) != 0;
     if (off == ar_off_) return true;
     if (dm_ != nullptr && !settle_commit(err)) return false;
     ar_off_ = off;
