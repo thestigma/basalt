@@ -213,10 +213,13 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         return 2;
     }
     // The recurrent core stays on one card (--loop-adapter + --gpu-mode split would collapse per-pass state
-    // rows). Multiple slots are allowed: on v0.8.0 a --serve start always has o.batch >= 1 (the KV pool's
-    // slots), and with int8 KV the engine runs them in turns-mode (verify.cpp: o.batch > 0 &&
-    // !kv_has_batch_kernels) - one solo window at a time - exactly the shape the donor's solo gate protected.
-    // A kv that HAS batch kernels (simultaneous multi-slot windows) is refused instead.
+    // rows). Multiple slots are allowed on v0.8.0 only in turns-mode: a --serve start always has o.batch >= 1
+    // (resolve_batch_slots derives it from the KV pool even without --batch), and turns slots (int8/k8v5/fp16
+    // non-resident: no batch kernels, verify.cpp's turns rule) run one solo window at a time - exactly the
+    // shape the donor's 0.7.1 solo gate (-parallel 1) protected: decode_window() takes e_.solo_window() for
+    // every running slot and the expanded commit rows are read only on the solo path (commit.cpp's
+    // !last_batch_ gate). A kv that HAS batch kernels could fall through to the one-segment batch path
+    // (serve/session.cpp) and index a base-sized d_qslots_ with a replay ordinal: refused.
     if (!o.loop_adapter.empty() && o.batch > 1 &&
         cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident)) {
         basalt::log::error("basalt generate", "--loop-adapter needs turns-mode slots: use a kv without batch kernels (int8) or --max-running 1");

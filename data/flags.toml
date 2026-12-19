@@ -370,7 +370,7 @@ prefill-cpu-share.flag = {value = "F", type = "f64", default = 0.6, models = ["q
 prefill-cpu-share.help = "share of the streamed prompt experts the CPU computes, 0 to 1 (default\n0.6; 0 = the GPU streams them all).  Fixed, so the output is the same\nfrom run to run; a weaker CPU may prefer a lower value"
 prefill-cpu-share.doc = {type = "0 to 1", default = "0.6", text = "Flash-Next only. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run."}
 loop-adapter.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
-loop-adapter.help = "the recurrent loop adapter checkpoint (a .safetensors overlay, with an optional\nsibling .json for its loop_config); the Flash-Next core runs its passes over the same\nweights, so a request's answer is the mixed output of passes 0..N-1.  One card: refuses\nwith --batch or --layer-split."
+loop-adapter.help = "the recurrent loop adapter checkpoint (a .safetensors overlay, with an optional\nsibling .json for its loop_config); the Flash-Next core runs its passes over the same\nweights, so a request's answer is the mixed output of passes 0..N-1.  One card: refuses\nwith --layer-split, and with --batch slots on a kv that has batch kernels (turns-mode\nslots - int8 or similar - are allowed)."
 loop-adapter.doc = {type = "file", default = "off", text = "Flash-Next only. Recurrent loop adapter overlay; the engine runs `loop-passes` passes per request."}
 loop-passes.flag = {value = "N", type = "int", default = 0, models = ["qwen4exp"]}
 loop-passes.help = "passes the looped core runs per request with --loop-adapter (2 when not set)"

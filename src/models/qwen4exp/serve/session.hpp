@@ -92,10 +92,11 @@ public:
     std::string conversation_identity_words() const override {
         if (const auto& la = basalt::kernels::loop_adapter(); la.loaded()) {   // a looped run stores different state rows
             const uint64_t fh = basalt::core::conversation_store_hash_file(la.ckpt_path, 1);
-            char loop[160];
-            std::snprintf(loop, sizeof loop, " loop %016llx passes %d core %d %d coda %d cd %.9g",
+            char loop[224];
+            std::snprintf(loop, sizeof loop, " loop %016llx passes %d core %d %d coda %d cd %.9g rank %d alpha %.9g rms %d",
                           (unsigned long long) fh, la.num_passes, la.core_start, la.core_end,
-                          la.coda_lora_layers, (double) la.cd_omega);
+                          la.coda_lora_layers, (double) la.cd_omega, la.rank, (double) la.lora_alpha,
+                          la.delta_rms_match ? 1 : 0);
             return loop;
         }
         return {};

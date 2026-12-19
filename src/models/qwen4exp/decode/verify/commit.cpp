@@ -215,7 +215,8 @@ bool Verifier::commit_in_window() const {
 }
 
 void Verifier::stage_commit(int n_keep) {
-    const int64_t nG = g_->n_gdn_layers();
+    const int64_t nG = g_->n_gdn_layers() +
+                       basalt::kernels::loop_extra_gdn_slots(0, g_->n_layers, g_->qsa_interval);
     h_commit_[0] = n_keep;
     h_commit_[1] = n_keep - 1;
     for (int t = 0; t < max_t_; ++t) h_commit_[2 + t] = t < n_keep ? (int32_t) (last_pos0_ + t) : -1;

@@ -232,8 +232,9 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     }
     stamp(l, 1);
     // the block drafter's taps of layer l - 1: layer l's block input (the hc read's mixed rows), what the drafter was
-    // trained on
-    for (size_t k = 0; k < v_.df_layers_.size() && v_.df_taps_ != nullptr; ++k)
+    // trained on. Under a loaded loop only the pass-0 visit holds the pass-chain's rows for that layer - a
+    // re-visit of the core's first layer would overwrite the tap of layer core_start - 1 with pass-1 rows.
+    for (size_t k = 0; k < v_.df_layers_.size() && v_.df_taps_ != nullptr && (pass == 0 || !loop_on); ++k)
         if (v_.df_layers_[k] + 1 == l)
             cudaMemcpy2DAsync(v_.df_taps_ + k * N, (size_t) v_.df_ld_ * sizeof(float), v_.mixed_, (size_t) N * sizeof(float),
                               (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs);
@@ -356,7 +357,11 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
                 routed = true;
             }
             const WeightRef* next_norm = nullptr;
+            // the next step's norm, or at a stage's last step the next stage's first physical layer (stock's
+            // l + 1: the boundary layer lives on the next card, but its norm rows are a prefetch target only);
+            // only the model's final step prefetches the output head's norm
             if (sidx + 1 < loop_plan.size()) next_norm = LayerView(wt, loop_plan[sidx + 1].layer).get("hc_attn_norm.weight");
+            else if (v_.le_ < g.n_layers) next_norm = LayerView(wt, l + 1).get("hc_attn_norm.weight");
             else next_norm = wt.find("output_hc_norm.weight");
             if (next_norm != nullptr) { h.pf[0] = next_norm->data; h.pf_bytes[0] = (size_t) HC * N * sizeof(float); }
             if (l + 1 < g.n_layers) {

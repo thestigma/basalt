@@ -296,6 +296,8 @@ public:
     void set_head_sampling(bool on) { head_sampling_ = on; if (next_) next_->set_head_sampling(on); }
     /// Records the current turn's prompt end position (`last`, where generation starts) and resets `</think>` tracking
     /// for the built-in LoopCD-Hidden decay and post-`</think>` shutoff.
+    /// (v0.8.0 port: no caller - run()'s first-decode-window rule (execution.cpp: cd_gen_pos0_ < 0 -> pos0)
+    /// already anchors the decay at the generation's first position; kept for the serve-side wiring follow-up.)
     void note_prompt_end(int64_t prompt_last_pos) {
         cd_gen_pos0_ = prompt_last_pos;
         cd_think_end_pos_ = -1;
