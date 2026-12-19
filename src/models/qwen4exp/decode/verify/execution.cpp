@@ -490,15 +490,22 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     static const bool pb7_trace = pb7_launch_trace();
     const cudaError_t lze = (lz_s_ != nullptr) ? cudaStreamSynchronize(lz_s_) : cudaSuccess;
     const cudaError_t se = cudaStreamSynchronize(cs_);
+    const cudaError_t pb7_sticky = pb7_trace ? cudaGetLastError() : cudaSuccess;   // peek+clear; re-posted below
+    gm.mark(-1);
+    const bool dm_ok = dm_end(err);
+    if (!window_intact(err) || !dm_ok) return false;
     if (pb7_trace) {
-        basalt::log::warn("basalt pb7", "window T %d pos %lld ar %d lazy %d commit_pend %d in_place %d gs_split %d gs_live %d: lz %s, cs %s",
+        if (pb7_sticky != cudaSuccess) cudaSetLastError(pb7_sticky);   // keep cuda_drain_error's view
+        basalt::log::warn("basalt pb7", "window T %d pos %lld ar %d lazy %d commit_pend %d in_place %d gs_split %d gs_live %d: lz %s, cs %s, sticky %s",
                           T, (long long) pos0, (int) ar_on(), (int) lazy_on(), (int) commit_pending_, in_place_run_,
-                          (int) gs_split_, (int) gs_live_, cudaGetErrorString(lze), cudaGetErrorString(se));
+                          (int) gs_split_, (int) gs_live_, cudaGetErrorString(lze), cudaGetErrorString(se),
+                          cudaGetErrorString(pb7_sticky));
         // ADAMANT_PB7_MAP=1 (with --profile 1): the mapped stamp word holds the stages the GPU
         // reached before the async fault -- dump EVERY non-zero entry (layer.stage=t), not just the
         // max: absent stages read 0 (never published), and a late stamp after the max would expose
-        // an out-of-order branch write.
-        if (prof_on_ && prof_ != nullptr && se != cudaSuccess) {
+        // an out-of-order branch write. Gated on the sticky flag (not just se): the ar_off=1 variant
+        // faults at a LATER sync while the window's own cs_ returns clean.
+        if (prof_on_ && prof_ != nullptr && (se != cudaSuccess || pb7_sticky != cudaSuccess)) {
             const int npf = (int) (g.n_layers * kProfPer + 8);
             int last_i = -1; unsigned long long last_t = 0, nz = 0;
             std::string dump;
@@ -518,9 +525,6 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                               nz > 48 ? " ...truncated" : "");
         }
     }
-    gm.mark(-1);
-    const bool dm_ok = dm_end(err);
-    if (!window_intact(err) || !dm_ok) return false;
     if (hs_two_ && head_screened_ && basalt::kernels::q80p_vhead_link_failed(hs_link_)) {
         err = "verify: the peer's share of the head did not answer; the window is discarded; restart the engine";
         return false;
