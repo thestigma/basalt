@@ -218,8 +218,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         basalt::log::error("basalt generate", "--loop-adapter does not support --batch slots yet (run without --batch)");
         return 2;
     }
-    if (!o.loop_adapter.empty() && !o.layer_split.empty()) {
-        basalt::log::error("basalt generate", "--loop-adapter does not support --layer-split yet (the recurrent core stays on one card)");
+    if (!o.loop_adapter.empty() && split_mode) {
+        basalt::log::error("basalt generate", "--loop-adapter does not support --gpu-mode split yet (the recurrent core stays on one card)");
         return 2;
     }
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
