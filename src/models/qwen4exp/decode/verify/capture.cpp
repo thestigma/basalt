@@ -45,6 +45,7 @@ void Verifier::pick_ple_dev() {
 }
 
 bool Verifier::capture(int T, std::string& err) {
+    pb7_note_launch("capture:window");
     pick_ple_dev();
     cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
     bool& stale_t = ar_off_ ? stale_nr_[T] : stale_[T];

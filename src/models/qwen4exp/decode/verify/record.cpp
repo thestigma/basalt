@@ -33,15 +33,21 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 
 bool Verifier::WindowRecorder::run() {
     using namespace basalt::kernels;
+    pb7_note_launch("rec:inputs");
     if (!inputs()) return false;
     loop_plan = build_loop_schedule(g.n_layers, g.qsa_interval, v_.lb_, v_.le_);
     fuse_head_gr = (v_.le_ == g.n_layers) && !loop_plan.empty() && loop_plan.back().pass == 0 &&
                               (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
+    pb7_note_launch("rec:pre0");
     if (!pre(0)) return false;
     for (size_t sidx = 0; sidx < loop_plan.size(); ++sidx) {
+        pb7_note_launch("rec:post");
         if (!post(sidx)) return false;
-        if (sidx + 1 < loop_plan.size() && !pre(sidx + 1)) return false;
+        if (sidx + 1 < loop_plan.size()) {
+            pb7_note_launch("rec:pre");
+            if (!pre(sidx + 1)) return false;
+        }
     }
     // the step-9 v73: the run()-tail :54 join guarded with the VERIFIED-LIVE flag on the
     // v72b baseline (v46 ev_join_ fork + pre-cut :216 wait + v53 mapped epoch + v71 device
@@ -65,6 +71,7 @@ bool Verifier::WindowRecorder::run() {
     if (v_.df_taps_event() != nullptr && !v_.batch_rec_ && cs == v_.cs_ && !v_.df_layers_.empty() &&
         std::find(v_.df_layers_.begin(), v_.df_layers_.end(), (int) g.n_layers - 1) == v_.df_layers_.end())
         cudaEventRecordWithFlags(v_.df_taps_ev_, cs, cudaEventRecordExternal);
+    pb7_note_launch("rec:head");
     return head();
 }
 

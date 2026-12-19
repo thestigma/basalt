@@ -51,6 +51,11 @@ namespace basalt::kernels { struct DmMixLayer; }
 namespace basalt::core {
 class LoadPlan;
 
+// PB7 diagnostic (ADAMANT_PB7_TRACE=1): names the last launch site recorded on this thread
+// (execution.cpp; null unless the gate is armed).
+void pb7_note_launch(const char* what);
+extern const char* volatile g_pb7_last_launch;
+
 class NativeHead;
 class PeerExperts;
 struct DecMoe;

@@ -40,6 +40,14 @@ static bool pb7_launch_trace() {
     return on;
 }
 
+// The LAST kernel/launch site the calling thread recorded or launched (capture runs on the request
+// thread, so this names the final recording step before cudaGraphLaunch; the prefill/commit launches
+// move the same word, so a stale name still brackets the phase that ended the window's recording).
+const char* volatile g_pb7_last_launch = nullptr;
+void pb7_note_launch(const char* what) {
+    if (pb7_launch_trace()) g_pb7_last_launch = what;
+}
+
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
@@ -205,9 +213,9 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     }
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
     if (pb7_launch_trace()) {
-        basalt::log::warn("basalt pb7", "launch T %d pos %lld ar %d in_place %d commit_pend %d lazy %d: graph %s",
+        basalt::log::warn("basalt pb7", "launch T %d pos %lld ar %d in_place %d commit_pend %d lazy %d last_rec %s: graph %s",
                           T, (long long) pos0, (int) ar_on(), in_place_run_, (int) commit_pending_, (int) lazy_on(),
-                          cudaGetErrorString(le));
+                          g_pb7_last_launch ? g_pb7_last_launch : "-", cudaGetErrorString(le));
         if (prof_on_ && prof_ != nullptr)   // the mapped word's last stamp BEFORE this replay (previous window)
             basalt::log::warn("basalt pb7", "pre-replay last stamp %llu", prof_[0]);
     }
