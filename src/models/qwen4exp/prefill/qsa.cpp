@@ -59,9 +59,9 @@ bool Prefill::Run::Chunk::qsa(const basalt::kernels::LoopStep& stp, const core::
         if (loop_on) {
             const int kv_w = (int) (g.n_head_kv * g.head_dim);
             const int qf_w = (int) (g.n_head * 2 * g.head_dim);
-            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Kb, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaK, (int) T, m.cs);
-            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Vb, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaV, (int) T, m.cs);
-            basalt::kernels::loop_lora_add(m.mixed, (int) N, m.Qfb, qf_w, pass, l, basalt::kernels::LoopTarget::kQsaQ, (int) T, m.cs);
+            basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.Kb, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaK, (int) T, m.cs);
+            basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.Vb, kv_w, pass, l, basalt::kernels::LoopTarget::kQsaV, (int) T, m.cs);
+            basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.Qfb, qf_w, pass, l, basalt::kernels::LoopTarget::kQsaQ, (int) T, m.cs);
         }
         norm_rope(m.Kb, 512, 256, m.Kb, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   basalt::kernels::rope_scaling(), m.cs);

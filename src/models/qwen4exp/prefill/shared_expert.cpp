@@ -18,9 +18,9 @@ bool Prefill::Run::Chunk::shared_expert(const basalt::kernels::LoopStep& stp, co
                     {{"ffn_gate_shexp.weight", wsg, m.sgate}, {"ffn_up_shexp.weight", wsu, m.sup}}, err, i8::Epilogue::StoreBF16))
         return false;
     if (loop_on) {
-        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.sgate, basalt::kernels::cpu::FF, pass, l,
+        basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.sgate, basalt::kernels::cpu::FF, pass, l,
                                        basalt::kernels::LoopTarget::kShGate, (int) T, m.cs);
-        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.sup, basalt::kernels::cpu::FF, pass, l,
+        basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.sup, basalt::kernels::cpu::FF, pass, l,
                                        basalt::kernels::LoopTarget::kShUp, (int) T, m.cs);
     }
     if (!g.native_dense) {

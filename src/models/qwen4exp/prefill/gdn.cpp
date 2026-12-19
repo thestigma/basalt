@@ -27,8 +27,8 @@ bool Prefill::Run::Chunk::gdn(const basalt::kernels::LoopStep& stp, const core::
                     err, i8::Epilogue::StoreBF16))
         return false;
     if (loop_on) {
-        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.qkv, (int) C, pass, l, basalt::kernels::LoopTarget::kGdnQkv, (int) T, m.cs);
-        basalt::kernels::loop_lora_add(m.mixed, (int) N, m.z, (int) ZV, pass, l, basalt::kernels::LoopTarget::kGdnZ, (int) T, m.cs);
+        basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.qkv, (int) C, pass, l, basalt::kernels::LoopTarget::kGdnQkv, (int) T, m.cs);
+        basalt::kernels::loop_lora_add_bf16(m.mixed, (int) N, m.z, (int) ZV, pass, l, basalt::kernels::LoopTarget::kGdnZ, (int) T, m.cs);
     }
     if (wa->i8 == nullptr && wb->i8 == nullptr && wa->kind == core::WeightKind::Bf16InF32 &&
         wb->kind == core::WeightKind::Bf16InF32 && wa->data && wb->data) {
@@ -64,8 +64,8 @@ bool Prefill::Run::Chunk::gdn(const basalt::kernels::LoopStep& stp, const core::
             return false;
     }
     if (loop_on)
-        basalt::kernels::loop_lora_add(m.y, (int) K, m.bo, (int) N, pass, l,
-                                       basalt::kernels::LoopTarget::kGdnOut, (int) T, m.cs);
+        basalt::kernels::loop_lora_add_f16_to_bf16(m.y, (int) K, m.bo, (int) N, pass, l,
+                                                   basalt::kernels::LoopTarget::kGdnOut, (int) T, m.cs);
     ++gdn_index;
     return true;
 }
