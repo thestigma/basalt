@@ -241,6 +241,10 @@ bool split_cards(const model::MemoryAsk& ask, const Options& o, const core::Mode
 
 void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const Options& o = static_cast<const Options&>(*ask.o);
+    if (!o.loop_adapter.empty()) {
+        p.reason = "qwen4exp: --gpu-plan does not estimate loop-adapter allocations";
+        return;
+    }
     const size_t n_cards = ask.cards.size();
     const bool peer = n_cards > 1 && o.gpus.mode == program::GpuMode::Peer;
     const bool split = n_cards > 1 && o.gpus.mode == program::GpuMode::Split;
