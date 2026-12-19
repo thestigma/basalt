@@ -1,6 +1,5 @@
 // src/models/qwen4exp/load/late_bytes.hpp - what a serve start allocates on its main card after the expert cache is sized,
-// from the pack's geometry and the flags alone. The start sizes its cache beside it (cache_size) and --gpu-plan counts
-// it (memory_plan); neither reads a loaded object.
+// from the geometry and the sizes supplied by the caller. Both cache_size and --gpu-plan use this accounting.
 #pragma once
 
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -23,7 +22,7 @@ struct LateAsk {
     bool mtp = false;            ///< the MTP drafter runs (its graphs)
     bool prompt_reads = false;   ///< the prompt path reads in chunks (--prefill-chunk > 0)
     int window_slots = 0;        ///< the slots whose sessions run the batch windows (init_slots); 0: none
-    int64_t checkpoint_layers = 0;   ///< the first card's layers with a prompt cache (its spare running state); 0: none
+    uint64_t checkpoint_bytes = 0;   ///< the first card's deferred checkpoint buffer, including its head; 0: none
     uint64_t draft_bind = 0;     ///< the drafter's bind (MtpDrafter, Dflash2Drafter, DmtpDrafter::bind_bytes)
     uint64_t pinned = 0;         ///< the host bytes locked after the cache (pinned_after_cache)
 };

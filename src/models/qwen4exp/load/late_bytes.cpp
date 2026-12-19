@@ -3,7 +3,6 @@
 
 #include "basalt/core/ram_load.hpp"
 #include "basalt/kernels/sampler.hpp"
-#include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "models/qwen4exp/serve/runtime_figures.hpp"
 
@@ -42,8 +41,7 @@ LateBytes late_bytes(const LateAsk& a, int rows, uint64_t graph_budget, bool tak
         b.first += basalt::kernels::sampler_wide_bytes((int) a.n_vocab);
     }
     if (a.mtp) b.draft_graphs = serve::kDraftGraphBytes;
-    if (a.checkpoint_layers > 0)
-        b.checkpoint = basalt::core::conversation_checkpoint_bytes(*a.g, 0, a.checkpoint_layers) + basalt::core::kRunningHeadBytes;
+    b.checkpoint = a.checkpoint_bytes;
     b.batch_graphs = taken ? std::min<uint64_t>(graph_budget, (uint64_t) basalt::core::Verifier::batch_graph_count(rows) *
                                                                   serve::kBatchGraphBytes)
                            : graph_budget;

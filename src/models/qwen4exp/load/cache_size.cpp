@@ -7,7 +7,7 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
-#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
+#include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "window_rows.hpp"
 #include "late_bytes.hpp"
@@ -158,7 +158,11 @@ int cache_size(Context& context) {
         la.window_slots = slot_windows ? (int) bslot_ss[0].size() : 0;
         // the deferred checkpoint copy's spare device buffer: one running state of the first card's layers, its head
         // included (on a layer split too)
-        la.checkpoint_layers = o.serve && o.prompt_cache > 0 ? (multi_gpu ? (*context.split_at)[0] : g.n_layers) : 0;
+        if (o.serve && o.prompt_cache > 0) {
+            const auto state_bytes = basalt::core::conversation_checkpoint_bytes(ss, g);
+            if (state_bytes == 0) return fatal_start_error("cannot size the checkpoint running state");
+            la.checkpoint_bytes = state_bytes + basalt::core::kRunningHeadBytes;
+        }
         la.draft_bind = (uint64_t) draft_bind;
         const int64_t reserve_b = (int64_t) o.vram_reserve_mib << 20;
         // the GDN mixer split by key head loads CUDA0's share of the GDN layers after the cache is sized

@@ -260,7 +260,8 @@ uint64_t session_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t states = std::max<int64_t>(layer_hi / I - layer_lo / I, g.n_qsa_layers() > 0 ? 1 : 0);   // the session's qsa_alloc
+    const int64_t extra_q = solo ? basalt::kernels::loop_extra_qsa_slots(layer_lo, layer_hi, I) : 0;
+    const int64_t states = std::max<int64_t>(layer_hi / I - layer_lo / I, g.n_qsa_layers() > 0 ? 1 : 0) + extra_q;
     uint64_t b = qsa_kv_floor_bytes(g, max_cells, states, solo, gran, cells);
     if (!solo) b += KvArena::array_bytes(slot_state_bytes(g, max_cells, layer_lo, layer_hi, true), 0, 1, max_cells, 0, gran, cells);
     return b;

@@ -146,7 +146,7 @@ int main() {
     la.slot0_is_solo = true;
     la.prompt_reads = true;
     la.window_slots = 4;
-    la.checkpoint_layers = g.n_layers;
+    la.checkpoint_bytes = core::conversation_checkpoint_bytes(g, 0, g.n_layers) + core::kRunningHeadBytes;
     la.draft_bind = 3ull << 20;
     la.pinned = 40 * GiB;
     const uint64_t budget = generate::batch_graph_budget(32, 1ll << 40, true);

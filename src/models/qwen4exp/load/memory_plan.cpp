@@ -6,6 +6,7 @@
 #include "basalt/core/elastic_kv.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
@@ -436,7 +437,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     la.mtp = mtp_on;
     la.prompt_reads = r.prefill_chunk > 0;
     la.window_slots = slot_windows ? sessions : 0;
-    la.checkpoint_layers = o.serve && o.prompt_cache > 0 ? g.n_layers : 0;
+    if (o.serve && o.prompt_cache > 0)
+        la.checkpoint_bytes = core::conversation_checkpoint_bytes(g, 0, g.n_layers) + core::kRunningHeadBytes;
     if (o.serve && dflash2)
         la.draft_bind = core::Dflash2Drafter::bind_bytes(dc, srcs.mtp_draft_vocab, g.n_embd, sessions, head_form, n_vocab);
     else if (mtp_on)
@@ -451,7 +453,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const uint64_t graph_budget =
         generate::batch_graph_budget(rows, sizing_free - fixed - window_b(rows) - (int64_t) experts_bytes, batch_windows);
     // the checkpoint pool: the conversations --prompt-cache keeps and one for a save, each a running state, up to its limit
-    const uint64_t running = la.checkpoint_layers > 0 ? generate::late_bytes(la, 0, 0, false).checkpoint : 0;
+    const uint64_t running = bare.checkpoint;
     const uint64_t checkpoints = o.prompt_cache > 0 ? std::min<uint64_t>((uint64_t) o.checkpoint_pool_mib * kMiB,
                                                                          (uint64_t) (o.prompt_cache + 1) * running)
                                                     : 0;
