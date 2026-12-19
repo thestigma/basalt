@@ -62,7 +62,7 @@ ExpertTier::~ExpertTier() {
     for (cudaEvent_t& e : events_) { if (e) cudaEventDestroy(e); e = nullptr; }
     for (cudaEvent_t& e : out_events_) { if (e) cudaEventDestroy(e); e = nullptr; }
     if (fetch_ev_) { cudaEventDestroy(fetch_ev_); fetch_ev_ = nullptr; }
-    if (fetch_done_ev_) { cudaEventDestroy(fetch_done_ev_); fetch_done_ev_ = nullptr; }
+    for (cudaEvent_t& e : fetch_done_ev_) { if (e) cudaEventDestroy(e); e = nullptr; }   // both scratch banks (the v118 comment's 'both arrays' — the single-handle form was merge residue the qwen4exp config never compiled)
     close_fetch_scratch();
     if (gap_ev_) { cudaEventDestroy(gap_ev_); gap_ev_ = nullptr; }
     if (copy_stream_) cudaStreamDestroy(copy_stream_);
