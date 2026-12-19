@@ -421,7 +421,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
 
     // ---- mapped staging
     bool ok = mapped(T * 4, (void**) &h_tok_, (void**) &m_tok_) &&
-              mapped(T * 4 + 16, (void**) &h_cd_omega_, (void**) &m_cd_omega_) &&
               mapped(T * basalt::kernels::kStepCount * 4, (void**) &h_step_, (void**) &m_step_) &&
               mapped(T * (NH + NKV + IQ) * 4, (void**) &h_pos_, (void**) &m_pos_) &&
               mapped((3 + T + nG) * 4 + 16, (void**) &h_commit_, (void**) &m_commit_) &&
@@ -440,7 +439,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
               mapped(64, (void**) &h_plan_err_, (void**) &m_plan_err_) &&
               mapped(64, (void**) &h_head_from_, (void**) &m_head_from_) &&
               mapped(64, (void**) &h_pprev_, (void**) &m_pprev_) &&
-              mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_);
+              mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_) &&
+              // the loop CD omega vector: mapped LAST so an unloaded start keeps the stock mapping order
+              // (every m_* device offset byte-identical to stock = the N2 unloaded invariance); the loaded
+              // start reads it through h_cd_omega_ only when the adapter is live.
+              mapped(T * 4 + 16, (void**) &h_cd_omega_, (void**) &m_cd_omega_);
     if (!ok) { err = "verify: mapped staging allocation failed"; return false; }
     // the GPU plan: counts(4) | start(cap+1) | dst(cap) | tok(cap) | pad | ptr(cap u64) | ptr2(cap u64) | start2(cap+1)
     {
