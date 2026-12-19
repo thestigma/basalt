@@ -9,7 +9,6 @@
 #include "basalt/models/qwen4exp/options.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -119,9 +118,6 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); { code = 2; return true; } }
         break;
     }
-    case Flag::loop_adapter: o.loop_adapter = text; break;
-    case Flag::loop_passes: o.loop_passes = (int) value.number; break;
-    case Flag::loop_cd_omega: o.loop_cd_omega = (float) value.real; break;
     case Flag::adapt_swaps: o.adapt_swaps = (int) value.number; o.adapt_swaps_given = true; break;
     case Flag::peer_exclusive: o.peer_exclusive = true; o.peer_exclusive_given = true; break;
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;
@@ -183,10 +179,6 @@ std::optional<int> finish_flags(Options& o) {
     if (o.relaxed_drafting > 0.0f) {
         std::snprintf(effect, sizeof effect, "--relaxed-drafting %g accepts draft tokens the model would not pick", (double) o.relaxed_drafting);
         o.lossy.push_back({"--relaxed-drafting", effect});
-    }
-    if (!o.loop_adapter.empty() && !std::isfinite(o.loop_cd_omega)) {
-        basalt::log::error("basalt", "--loop-cd-omega must be finite");
-        return 2;
     }
     return model::finish_route_flags(o, kTopK, kRoutePriorBare, "basalt");
 }
