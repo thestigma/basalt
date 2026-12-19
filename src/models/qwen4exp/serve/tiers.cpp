@@ -2,7 +2,6 @@
 #include "basalt/models/qwen4exp/serve/usage_counts.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
-#include "qfn_state.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
