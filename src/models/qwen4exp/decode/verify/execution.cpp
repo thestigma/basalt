@@ -495,7 +495,6 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
     if (pb7_trace) {
-        if (pb7_sticky != cudaSuccess) cudaSetLastError(pb7_sticky);   // keep cuda_drain_error's view
         basalt::log::warn("basalt pb7", "window T %d pos %lld ar %d lazy %d commit_pend %d in_place %d gs_split %d gs_live %d: lz %s, cs %s, sticky %s",
                           T, (long long) pos0, (int) ar_on(), (int) lazy_on(), (int) commit_pending_, in_place_run_,
                           (int) gs_split_, (int) gs_live_, cudaGetErrorString(lze), cudaGetErrorString(se),
