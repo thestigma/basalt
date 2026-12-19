@@ -35,4 +35,12 @@ void run(const Product&, void*) {
     std::abort();
 }
 
+// The plane-size arithmetic (moe_mxfp8.cu:39's scale_off + :414's act_bytes, verbatim): host-only integer
+// math, no kernels -- the mmvq_mx_parity test asserts its buffer sizes even though the sm_86 build can
+// never run a type-46 GEMM.
+size_t act_bytes(int64_t rows, int64_t cols) {
+    const size_t scale_off = ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15;
+    return scale_off + (size_t) rows * (size_t) (cols >> 5);
+}
+
 }  // namespace basalt::prefill::mxfp8
