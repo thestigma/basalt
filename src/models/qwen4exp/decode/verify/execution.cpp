@@ -35,7 +35,7 @@ using namespace verify_detail;
 
 // PB7 diagnostic gate (ADAMANT_PB7_TRACE=1): the verify window's identity at launch and at the end
 // (T/pos0 + the graph mode + both stream syncs' returns kept apart).
-static bool pb7_launch_trace() {
+bool pb7_launch_trace() {
     static const bool on = getenv("ADAMANT_PB7_TRACE") != nullptr;
     return on;
 }
