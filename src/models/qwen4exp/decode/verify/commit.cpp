@@ -289,6 +289,10 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
         cudaStreamWaitEvent(cm_, ev_commit_go_, 0);
         decode_events().record(DecodeEvents::kCommitPre, cm_);
         const cudaError_t le = cudaGraphLaunch(commit_exec_[lazy_on() ? 1 : 0], cm_);
+        if (pb7_launch_trace())
+            basalt::log::warn("basalt pb7", "commit replay exec %d keep %d h[0]=%d h[1]=%d: graph %s",
+                              lazy_on() ? 1 : 0, (int) n_keep, (int) h_commit_[0], (int) h_commit_[1],
+                              cudaGetErrorString(le));
         decode_events().record(DecodeEvents::kCommitPost, cm_);
         if (le != cudaSuccess) { err = std::string("verify: commit launch: ") + cudaGetErrorString(le); return false; }
         if (gs_split_ && gs_live_) {   // the peer's heads, on its stream behind its window
