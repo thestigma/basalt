@@ -204,10 +204,13 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         return false;
     }
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
-    if (pb7_launch_trace())
+    if (pb7_launch_trace()) {
         basalt::log::warn("basalt pb7", "launch T %d pos %lld ar %d in_place %d commit_pend %d lazy %d: graph %s",
                           T, (long long) pos0, (int) ar_on(), in_place_run_, (int) commit_pending_, (int) lazy_on(),
                           cudaGetErrorString(le));
+        if (prof_on_ && prof_ != nullptr)   // the mapped word's last stamp BEFORE this replay (previous window)
+            basalt::log::warn("basalt pb7", "pre-replay last stamp %llu", prof_[0]);
+    }
     in_place_run_ = T == 1 ? (ar_off_ ? 1 : 0) : -1;
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);
@@ -479,10 +482,22 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     static const bool pb7_trace = pb7_launch_trace();
     const cudaError_t lze = (lz_s_ != nullptr) ? cudaStreamSynchronize(lz_s_) : cudaSuccess;
     const cudaError_t se = cudaStreamSynchronize(cs_);
-    if (pb7_trace)
+    if (pb7_trace) {
         basalt::log::warn("basalt pb7", "window T %d pos %lld ar %d lazy %d commit_pend %d in_place %d gs_split %d gs_live %d: lz %s, cs %s",
                           T, (long long) pos0, (int) ar_on(), (int) lazy_on(), (int) commit_pending_, in_place_run_,
                           (int) gs_split_, (int) gs_live_, cudaGetErrorString(lze), cudaGetErrorString(se));
+        // ADAMANT_PB7_MAP=1 (with --profile 1): the mapped stamp word holds the LAST stage the GPU
+        // reached before the async fault -- name it (layer x stamp index) for the kernel filter.
+        if (prof_on_ && prof_ != nullptr && se != cudaSuccess) {
+            const int npf = (int) (g.n_layers * kProfPer + 8);
+            int last_i = -1; unsigned long long last_t = 0;
+            for (int i = 0; i < npf; ++i)
+                if (prof_[i] > last_t) { last_t = prof_[i]; last_i = i; }
+            if (last_i >= 0)
+                basalt::log::warn("basalt pb7", "last stamp %d (layer %d stage %d) t %llu ns",
+                                  last_i, last_i / (int) kProfPer, last_i % (int) kProfPer, last_t);
+        }
+    }
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;

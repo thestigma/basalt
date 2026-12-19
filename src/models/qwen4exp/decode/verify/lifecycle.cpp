@@ -34,6 +34,8 @@
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 
@@ -485,7 +487,16 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (next_ == nullptr && exp_flag("host_ev", 0) != 0) decode_events().enable(4000);
     if (prof_on_) {
         const size_t np = (size_t) g.n_layers * kProfPer + 8;
-        if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
+        // PB7 diagnostic (ADAMANT_PB7_MAP=1 + --profile 1): the stamps ride a host-MAPPED word instead of
+        // device memory -- an async fault kills the device queue, so the after-sync device read never
+        // happens; the mapped word still holds the LAST stamp the GPU published before the fault.
+        if (getenv("ADAMANT_PB7_MAP") != nullptr) {
+            if (cudaHostAlloc((void**) &prof_, np * 8, cudaHostAllocMapped) == cudaSuccess) {
+                memset(prof_, 0, np * 8);
+                prof_h_.assign(np, 0);
+                basalt::log::warn("basalt pb7", "stage stamps on a host-mapped word (%zu entries)", np);
+            } else { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
+        } else if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
         else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
     }
     carve((uint8_t*) arena_, g, ss.k, max_t);
