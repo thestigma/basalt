@@ -493,7 +493,12 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     const cudaError_t pb7_sticky = pb7_trace ? cudaGetLastError() : cudaSuccess;   // peek+clear; re-posted below
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
-    if (!window_intact(err) || !dm_ok) return false;
+    if (!window_intact(err) || !dm_ok) {
+        if (pb7_trace)   // the FIRST sync to observe the fault names itself here (dm_end's peer/tail
+                         // stream or the wait_abort code) -- before the caller overwrites err at :505
+            basalt::log::warn("basalt pb7", "window T %d pos %lld EARLY exit: %s", T, (long long) pos0, err.c_str());
+        return false;
+    }
     if (pb7_trace) {
         basalt::log::warn("basalt pb7", "window T %d pos %lld ar %d lazy %d commit_pend %d in_place %d gs_split %d gs_live %d: lz %s, cs %s, sticky %s",
                           T, (long long) pos0, (int) ar_on(), (int) lazy_on(), (int) commit_pending_, in_place_run_,
