@@ -212,10 +212,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         basalt::log::error("basalt", "--conversation-cache-disk-mib needs --conversation-cache-dir");
         return 2;
     }
-    // Adamant has no mainline turns-mode fallback: a looped run serves every slot as a solo session, and the
-    // recurrent core stays on one card (--loop-adapter + --batch/--layer-split would collapse per-pass state rows).
-    if (!o.loop_adapter.empty() && o.batch > 0) {
-        basalt::log::error("basalt generate", "--loop-adapter does not support --batch slots yet (run without --batch)");
+    // The recurrent core stays on one card (--loop-adapter + --gpu-mode split would collapse per-pass state
+    // rows). Multiple slots are allowed: on v0.8.0 a --serve start always has o.batch >= 1 (the KV pool's
+    // slots), and with int8 KV the engine runs them in turns-mode (verify.cpp: o.batch > 0 &&
+    // !kv_has_batch_kernels) - one solo window at a time - exactly the shape the donor's solo gate protected.
+    // A kv that HAS batch kernels (simultaneous multi-slot windows) is refused instead.
+    if (!o.loop_adapter.empty() && o.batch > 1 &&
+        cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident)) {
+        basalt::log::error("basalt generate", "--loop-adapter needs turns-mode slots: use a kv without batch kernels (int8) or --max-running 1");
         return 2;
     }
     if (!o.loop_adapter.empty() && split_mode) {
