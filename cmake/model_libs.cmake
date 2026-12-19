@@ -101,7 +101,7 @@ endif()
 if(BUILD_TESTING)
   # opt-in recurrent loop adapter schedule and unloaded contract (host only)
   add_executable(qwen4exp_loop_adapter_test tests/models/qwen4exp/loop_adapter_test.cpp)
-  target_link_libraries(qwen4exp_loop_adapter_test PRIVATE model_qwen4exp_kernels warnings ${_gpu_runtime_target})
+  target_link_libraries(qwen4exp_loop_adapter_test PRIVATE model_qwen4exp_kernels warnings ${_gpu_runtime_target} cublas_library)
   basalt_cpu_test(NAME qwen4exp_loop_adapter_test COMMAND qwen4exp_loop_adapter_test)
   # a peer's deal: the experts the main card lacks, then copies of its coldest in the room left (CPU only)
   add_executable(qwen4exp_peer_deal_test tests/models/qwen4exp/load/peer_deal_test.cpp src/model/multi_gpu.cpp
