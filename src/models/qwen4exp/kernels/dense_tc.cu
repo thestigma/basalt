@@ -19,6 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
@@ -47,17 +48,18 @@ constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 code
 // forced bits 2|32 (verify/projection.cpp:26) made an sm_86 build launch the trap kernel (kA3b PB7:
 // 'verify: unspecified launch failure' on the first real request; every other width never forces those bits).
 int device_major() {
-    // PB7 N2-drift test: Meyers-lazy (function-local) static -- the context is created on the CURRENT device at
-    // FIRST CALL (post-main(), after serve's cudaSetDevice), not during dynamic init (the 84e617373 file-scope
-    // lambda: the first cudaGetDevice in the process -> primary context pinned to device 0 before main()).
+    // PB7 N2-drift ROOT CAUSE (A/B: ADAMANT_PB7_FAKE_MAJOR=99 skips the attribute read -> aa47b38cfe PASS; the
+    // runtime cudaDeviceGetAttribute at dynamic-init time CREATES the primary context on device 0 BEFORE main()
+    // (the kA3b trap kernel never executes, so only kFlash's timing re-orders show it): read the CC through the
+    // driver API (core::vmm::driver_entry, the core/vmm.cpp:32 idiom -- no runtime primary-context side effect).
     static const int major = [] {
+        int (*dev_get)(int*, int) = nullptr;
+        int (*attr)(int*, int, int) = nullptr;
         int dev = 0, v = 0;
-        (void) cudaGetDevice(&dev);   // the current device at first call (post-serve cudaSetDevice)
-        if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-            (void) cudaGetLastError();
+        if (!basalt::core::vmm::driver_entry("cuDeviceGet", dev_get) ||
+            !basalt::core::vmm::driver_entry("cuDeviceGetAttribute", attr) ||
+            dev_get(&dev, 0) != 0 || attr(&v, 2 /*CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR*/, dev) != 0)
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
-        }
-        if (const char* f = getenv("ADAMANT_PB7_FAKE_MAJOR"); f) return atoi(f);   // PB7 A/B: pretend sm_90
         return v;
     }();
     return major;
