@@ -49,7 +49,10 @@ constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 code
 int device_major() {
     static const int major = [] {
         int dev = 0, v = 0;
-        cudaGetDevice(&dev);
+        // PB7 N2-drift witness: WHEN is the context created? cudaGetDevice lazily initializes the primary context on
+        // the CURRENT device -- if this static initializer is the first CUDA call in the process, the context lands
+        // on device 0 (the Ti) even though serve later selects CUDA_VISIBLE_DEVICES=1 (the Strix).
+        fprintf(stderr, "[pb7-init] device_major static init: cudaGetDevice=%d\n", (int) cudaGetDevice(&dev));
         if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
             (void) cudaGetLastError();
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
@@ -1478,6 +1481,8 @@ void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cud
 bool two_ctas(int pb, int n_in) { return 2 * (128 + pb + 16 * (n_in + 16) + 1024) <= 100 * 1024; }
 // the int8-row form takes the wide launch past kMaxCols columns where its tile fits in shared memory
 bool wide_ok(int type, const void* w, const void* x, int n_in) {
+    // PB7: dense_tc_wide.cuh:165/:294 DO carry the #elif __trap() arm for kNativeI8Row too -- the wide path
+    // MUST stay gated to sm_90+ (the 84e617373 form).
     return device_major() >= 9 && type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
            ((uintptr_t) x & 3) == 0;
 }
@@ -1497,9 +1502,16 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (qsa_mid) includes only the device code
 
 bool dense_tc_supported(int t, int n_in) noexcept {
-    // kNativeI8Row = dense_sk (dense_sk.cu:51/:200: cp.async + mma.sync.s8, sm_80-clean, NO __trap() arm) stays
-    // allowed on pre-Hopper; only the ring/pair/wide trap kernels (#if >=900 body, #elif __trap()) are gated.
-    return (t == kNativeI8Row || device_major() >= 9) && n_in > 0 && n_in % 512 == 0 &&
+    // PB7 (kA3b): the NEW type list is the gate, not device_major() -- the pre-84e617373 form lacked it, so the
+    // 2048-wide shape's forced bits 2|32 (verify/projection.cpp:26) made dense_tc(1|4|16, 2048) launch the ring/wide
+    // __trap() kernel (host cudaGetLastError clean; the body's #elif arm traps on first execution -> the kA3b PB7
+    // 'verify: unspecified launch failure'). Types 1/4/16 are NOT in the list -> native_mmvq (the recorded N2 gate's
+    // 'types 1 / 14' witness); kNativeI8Row (dense_sk: cp.async + mma.sync.s8, sm_80-clean, NO __trap() arm) stays
+    // allowed. device_major() here over-refused the 512-multiple types on sm_86 and shifted kFlash to b1335fcb7e.
+    // [pb7-init] witness: is THIS the first CUDA call in the process (static-init context on device 0 = the Ti)?
+    static const bool first = [] { fprintf(stderr, "[pb7-init] dense_tc_supported static-init first CUDA call\n"); return true; }();
+    (void) first;
+    return n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
