@@ -57,6 +57,7 @@ int device_major() {
             (void) cudaGetLastError();
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
         }
+        if (const char* f = getenv("ADAMANT_PB7_FAKE_MAJOR"); f) return atoi(f);   // PB7 A/B: pretend sm_90
         return v;
     }();
     return major;
