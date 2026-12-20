@@ -47,12 +47,12 @@ constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 code
 // forced bits 2|32 (verify/projection.cpp:26) made an sm_86 build launch the trap kernel (kA3b PB7:
 // 'verify: unspecified launch failure' on the first real request; every other width never forces those bits).
 int device_major() {
+    // PB7 N2-drift test: Meyers-lazy (function-local) static -- the context is created on the CURRENT device at
+    // FIRST CALL (post-main(), after serve's cudaSetDevice), not during dynamic init (the 84e617373 file-scope
+    // lambda: the first cudaGetDevice in the process -> primary context pinned to device 0 before main()).
     static const int major = [] {
         int dev = 0, v = 0;
-        // PB7 N2-drift witness: WHEN is the context created? cudaGetDevice lazily initializes the primary context on
-        // the CURRENT device -- if this static initializer is the first CUDA call in the process, the context lands
-        // on device 0 (the Ti) even though serve later selects CUDA_VISIBLE_DEVICES=1 (the Strix).
-        fprintf(stderr, "[pb7-init] device_major static init: cudaGetDevice=%d\n", (int) cudaGetDevice(&dev));
+        (void) cudaGetDevice(&dev);   // the current device at first call (post-serve cudaSetDevice)
         if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
             (void) cudaGetLastError();
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
