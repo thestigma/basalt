@@ -1571,6 +1571,11 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         return;
     }
     const size_t xrow = (size_t) (n_in / 32) * 36;   // a q8_1 row
+    if (type == kNativeI8Row && device_major() < 9)   // PB7 bisect witness: the dense_sk bypass declined this
+        // call (alignment <16 / n_out %8 / ncols cap) and the trap-kernel tile path is gated off -- native_mmvq takes
+        // the projection instead (different accumulation order -> the recorded N2 hash shifts; see port-log).
+        basalt::log::warn("basalt dense_tc", "kNativeI8Row fallback tile path n_in %d n_out %d ncols %d w_align %d x_align %d -> native_mmvq",
+                          n_in, n_out, ncols, (int) ((uintptr_t) w & 15), (int) ((uintptr_t) x & 3));
     for (int c0 = 0; c0 < std::max(ncols, 1); c0 += kMaxCols)
         dense_tc_tile(type, w, (const uint8_t*) x + (size_t) c0 * xrow, y + (size_t) c0 * n_out, n_in, n_out,
                       std::min(kMaxCols, ncols - c0), stream);
