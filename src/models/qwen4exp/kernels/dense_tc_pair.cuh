@@ -258,7 +258,12 @@ __global__ void __launch_bounds__(256) dense_tc_pair_kernel(PairMat m0, PairMat 
     extern __shared__ __align__(128) uint8_t smem[];
     dense_tc_pair_block<XR, DB, LQ>((int) blockIdx.x, (int) gridDim.x, smem, m0, m1, x, n_in, ncols);
 #elif defined(__CUDA_ARCH__)
-    __trap();
+        return;   // [pb7b-u] pre-Hopper skip (12-22): the recorded aa47b38cfe provenance is
+        // f4b2ed0a9's attr-2 (1024>=9) pre-gate eligibility -- dense_tc(8,2048) launched
+        // one/pair kernels whose #elif __trap() arm killed the queue (12-19 crash) OR ran
+        // with y untouched (12-22 18:24 green note). Skip = y untouched; the dense_proj
+        // fallback line (types 8/8, 16/8) then writes y via native_mmvq. wide_ok stays
+        // arch-gated (wide.cuh traps untouched); dense_sk has no trap path.
 #endif
 }
 
