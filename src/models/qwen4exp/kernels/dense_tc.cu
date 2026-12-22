@@ -58,7 +58,8 @@ int device_major() {
         int dev = 0, v = 0;
         if (!basalt::core::vmm::driver_entry("cuDeviceGet", dev_get) ||
             !basalt::core::vmm::driver_entry("cuDeviceGetAttribute", attr) ||
-            dev_get(&dev, 0) != 0 || attr(&v, 2 /*CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR*/, dev) != 0)
+            dev_get(&dev, 0) != 0 || attr(&v, 75 /*CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR -- NOT 2 =
+            MAX_BLOCK_DIM_X, the f4b2ed0a9 bug: 1024 >= 9 silently re-armed every gate on sm_86*/, dev) != 0)
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
         return v;
     }();
@@ -1505,16 +1506,13 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (qsa_mid) includes only the device code
 
 bool dense_tc_supported(int t, int n_in) noexcept {
-    // PB7 (kA3b): the NEW type list is the gate, not device_major() -- the pre-84e617373 form lacked it, so the
-    // 2048-wide shape's forced bits 2|32 (verify/projection.cpp:26) made dense_tc(1|4|16, 2048) launch the ring/wide
-    // __trap() kernel (host cudaGetLastError clean; the body's #elif arm traps on first execution -> the kA3b PB7
-    // 'verify: unspecified launch failure'). Types 1/4/16 are NOT in the list -> native_mmvq (the recorded N2 gate's
-    // 'types 1 / 14' witness); kNativeI8Row (dense_sk: cp.async + mma.sync.s8, sm_80-clean, NO __trap() arm) stays
-    // allowed. device_major() here over-refused the 512-multiple types on sm_86 and shifted kFlash to b1335fcb7e.
-    // [pb7-init] witness: is THIS the first CUDA call in the process (static-init context on device 0 = the Ti)?
-    static const bool first = [] { fprintf(stderr, "[pb7-init] dense_tc_supported static-init first CUDA call\n"); return true; }();
-    (void) first;
-    return n_in > 0 && n_in % 512 == 0 &&
+    // PB7b (Astra 12-22): the 84e617373 arch clause MUST stay -- d1262ebc9 (N2-drift hunt) removed it on a
+    // FACTUALLY WRONG premise ('the pre-84e617373 form lacked the type list': git show c03186f63 proves the list
+    // was already there, so the clause was the only pre-Hopper refusal). Without it dense_tc(8, 2048) passes the
+    // type list -> layout_of<8>::one (one_smem_bytes<8,24>(2048) = 35,200 B <= 99 KiB, n_out/16 = 32 <= 82 SMs --
+    // the H11 estimate was wrong) -> dense_tc_one_kernel<8,24>'s #elif __trap() (Finding C) -> kA3b PB7b at the
+    // first T=1 window (layer-3 QSA stage 7/9, matching the 12-19 mapped-stamp localization).
+    return device_major() >= 9 && n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
