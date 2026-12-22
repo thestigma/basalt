@@ -28,12 +28,6 @@ void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int 
     // (layout_of::one, n_out/16 <= plan_sms) whose one-block body keeps the #elif __trap() arm -- the
     // dense_tc_supported arch clause had regressed (see dense_tc.cu). Guard the one layout on bit 32 only:
     // the witness names the exact trap call; other dispatches keep their recorded numerics.
-    if (bit == 32 && n_in == 2048) {   // [pb7b-w] witness: EVERY kA3b QSA k/v call's layout (none/tile/split1/split2/one)
-        static int w_seen = 0;
-        if (w_seen++ < 3)
-            basalt::log::warn("basalt pb7b", "witness bit 32 type %d n_out %d ncols %d layout %d",
-                              type, n_out, n, (int) kernels::dense_tc_layout(type, n_in, n_out, w));
-    }
     if (bit == 32 && n_in == 2048 && n_out == 512 && type != kernels::kNativeI8Row &&
         kernels::dense_tc_layout(type, n_in, n_out, w) == kernels::DenseTcLayout::one) {
         note_fallback("PB7b QSA K/V one -> native_mmvq", bit, type);
