@@ -1578,11 +1578,7 @@ static void dense_tc_tile(int type, const void* w, const void* x, float* y, int 
 // come from L2 after the first tile): a column's bits do not depend on its tile.
 void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_out, int ncols, void* stream) {
     // int8-row weights: every window width in dense_sk's tiles, so a row's bits do not depend on the window it is in
-    // [pb7b-q] force the kNativeI8Row dense_sk bypass -> native_mmvq: the witness line at :1600 already
-    // names this route ('the dense_sk bypass declined this call ... native_mmvq takes the projection'),
-    // but no test has ever MEASURED it -- every prior form let dense_sk serve the 1001 rows. If kA3b
-    // turns coherent, the kNativeI8Row dense_sk kernel (not native_mmvq) is the incoherence source.
-    if (false && type == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
+    if (type == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
         dense_sk(w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
         return;
     }
