@@ -1506,9 +1506,9 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (qsa_mid) includes only the device code
 
 bool dense_tc_supported(int t, int n_in) noexcept {
-    // PB7b (Astra 12-22): the 84e617373 arch clause MUST stay -- d1262ebc9 (N2-drift hunt) removed it on a
-    // FACTUALLY WRONG premise ('the pre-84e617373 form lacked the type list': git show c03186f63 proves the list
-    // was already there, so the clause was the only pre-Hopper refusal). Without it dense_tc(8, 2048) passes the
+    // PB7b (Astra 12-22): the 84e617373 arch clause MUST stay -- d1262ebc9 (N2-drift hunt) removed it, so
+    // dense_tc(8, 2048) passed the type list again (the kNativeI8Row exemption in 95523cfbd/f4b2ed0a9 kept
+    // kFlash's int8-row projections on dense_sk -- the recorded aa47b38cfe). Without the clause
     // type list -> layout_of<8>::one (one_smem_bytes<8,24>(2048) = 35,200 B <= 99 KiB, n_out/16 = 32 <= 82 SMs --
     // the H11 estimate was wrong) -> dense_tc_one_kernel<8,24>'s #elif __trap() (Finding C) -> kA3b PB7b at the
     // first T=1 window (layer-3 QSA stage 7/9, matching the 12-19 mapped-stamp localization).
