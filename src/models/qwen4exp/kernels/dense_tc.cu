@@ -1512,13 +1512,11 @@ bool dense_tc_supported(int t, int n_in) noexcept {
     // type list -> layout_of<8>::one (one_smem_bytes<8,24>(2048) = 35,200 B <= 99 KiB, n_out/16 = 32 <= 82 SMs --
     // the H11 estimate was wrong) -> dense_tc_one_kernel<8,24>'s #elif __trap() (Finding C) -> kA3b PB7b at the
     // first T=1 window (layer-3 QSA stage 7/9, matching the 12-19 mapped-stamp localization).
-    // PB7b (12-22, final): the arch clause STAYS (3fffad06b: kA3b type 8 n_out 512 -> layout one ->
-    // dense_tc_one_kernel __trap() -> the T=1 pos 34 crash; the witness bit 32 type 8 n_out 512 ncols 1
-    // layout 1 confirms the one arm is reached). kFlash kNativeI8Row(1001) stays exempt (dense_sk:
-    // cp.async + mma.sync.s8, sm_80-clean, no __trap() arm) -- the 95523cfbd exemption form, which
-    // produced the recorded aa47b38cfe. The projection.cpp bit-32 guard measured 6d6e4809be (different
-    // accumulation order) and the body-skip arm would leave y uninitialized -- both rejected.
-    return (t == kNativeI8Row || device_major() >= 9) && n_in > 0 && n_in % 512 == 0 &&
+    // PB7b (Astra 12-22, corrected): NO device_major() here -- the 84e617373-era clause over-refused the
+    // 512-multiple types (12/13/14/8) on sm_86 and shifted kFlash to b1335fcb7e (re-measured 12-22 16:46 on
+    // 3fffad06b). The one-block trap is closed surgically in verify/projection.cpp (bit 32 -> native_mmvq);
+    // wide_ok/dense_tc_pair_supported keep their arch gates (their kNativeI8Row arms DO carry __trap()).
+    return n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
