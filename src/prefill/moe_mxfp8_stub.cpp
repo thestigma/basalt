@@ -35,7 +35,11 @@ void run(const Product&, void*) {
     std::abort();
 }
 
+<<<<<<< ours
 // The plane-size arithmetic (moe_mxfp8.cu:39 [relink]'s scale_off + :414's act_bytes, verbatim): host-only integer
+=======
+// The plane-size arithmetic (moe_mxfp8.cu:39's scale_off + :414's act_bytes, verbatim): host-only integer
+>>>>>>> theirs
 // math, no kernels -- the mmvq_mx_parity test asserts its buffer sizes even though the sm_86 build can
 // never run a type-46 GEMM.
 size_t act_bytes(int64_t rows, int64_t cols) {
