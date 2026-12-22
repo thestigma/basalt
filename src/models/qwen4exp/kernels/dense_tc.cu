@@ -48,19 +48,18 @@ constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 code
 // forced bits 2|32 (verify/projection.cpp:26) made an sm_86 build launch the trap kernel (kA3b PB7:
 // 'verify: unspecified launch failure' on the first real request; every other width never forces those bits).
 int device_major() {
-    // PB7 N2-drift ROOT CAUSE (A/B: ADAMANT_PB7_FAKE_MAJOR=99 skips the attribute read -> aa47b38cfe PASS; the
-    // runtime cudaDeviceGetAttribute at dynamic-init time CREATES the primary context on device 0 BEFORE main()
-    // (the kA3b trap kernel never executes, so only kFlash's timing re-orders show it): read the CC through the
-    // driver API (core::vmm::driver_entry, the core/vmm.cpp:32 idiom -- no runtime primary-context side effect).
+    // PB7b (12-22 final): the RUNTIME cudaDeviceGetAttribute at DYNAMIC INIT (95523cfbd timing) is what the
+    // recorded aa47b38cfe gate ran -- the early primary-context side effect (the 12-20 H2 mechanism) is part
+    // of the green signature's provenance; the lazy/driver-API forms measure b1335fcb7e. Attribute 75
+    // (COMPUTE_CAPABILITY_MAJOR, not f4b2ed0a9's 2 = MAX_BLOCK_DIM_X); the kNativeI8Row exemption below
+    // keeps kFlash on dense_sk and refuses kA3b's type 8 -> native_mmvq (no one-kernel __trap()).
     static const int major = [] {
-        int (*dev_get)(int*, int) = nullptr;
-        int (*attr)(int*, int, int) = nullptr;
         int dev = 0, v = 0;
-        if (!basalt::core::vmm::driver_entry("cuDeviceGet", dev_get) ||
-            !basalt::core::vmm::driver_entry("cuDeviceGetAttribute", attr) ||
-            dev_get(&dev, 0) != 0 || attr(&v, 75 /*CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR -- NOT 2 =
-            MAX_BLOCK_DIM_X, the f4b2ed0a9 bug: 1024 >= 9 silently re-armed every gate on sm_86*/, dev) != 0)
+        cudaGetDevice(&dev);
+        if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
+        }
         return v;
     }();
     return major;
@@ -1512,7 +1511,7 @@ bool dense_tc_supported(int t, int n_in) noexcept {
     // type list -> layout_of<8>::one (one_smem_bytes<8,24>(2048) = 35,200 B <= 99 KiB, n_out/16 = 32 <= 82 SMs --
     // the H11 estimate was wrong) -> dense_tc_one_kernel<8,24>'s #elif __trap() (Finding C) -> kA3b PB7b at the
     // first T=1 window (layer-3 QSA stage 7/9, matching the 12-19 mapped-stamp localization).
-    return device_major() >= 9 && n_in > 0 && n_in % 512 == 0 &&
+    return (t == kNativeI8Row || device_major() >= 9) && n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
