@@ -467,11 +467,22 @@ __global__ void __launch_bounds__(128)
         const int r = idx / GP_LD, j = idx % GP_LD;
         atomicAdd(&scratch[base + idx], part[r * GP_LD + j]);
     }
-    __threadfence();
+    // [pb7b-m] CROSS-CTA release: __syncthreads() is a BARRIER, not a memory fence -- it orders a thread
+    // against its own block, never guaranteeing the atomicAdds became visible to OTHER CTAs before the
+    // epoch atomicAdd publishes 'arrival'. The last rank could then reduce a scratch MISSING other ranks'
+    // partials -> garbage gate/beta -> GDN state decay -> sticky multilingual token-salad at temperature 0
+    // (the dense_ops_parity 'g rel 23.4' signature, measured on all 13 12-22 dispatch forms). A threadfence
+    // on the issuing thread (tid 0) is sufficient: CUDA guarantees an atomic's write is visible to all
+    // threads by the time that same thread's next atomic is observed (cumulative ordering), so the
+    // epoch-add 'arrival' can never be ordered before this CTA's scratch-adds.
     __shared__ unsigned done;
-    if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 1u) + 1u;   // arrival AFTER the adds
+    if (tid == 0) {
+        __threadfence();
+        done = atomicAdd(&epoch[blockIdx.x], 1u) + 1u;   // arrival AFTER the adds (release-fenced)
+    }
     __syncthreads();
     if (done != (unsigned) GP_S) return;
+    __threadfence();   // [pb7b-m] acquire: this CTA observes every rank's release-fenced scratch-adds
     for (int idx = tid; idx < GP_TT * GP_HV; idx += 128) {
         const int tl = idx / GP_HV, h = idx % GP_HV;
         const int64_t t = tile0 + tl;
