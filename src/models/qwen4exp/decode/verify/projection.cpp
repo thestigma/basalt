@@ -4,6 +4,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include <cmath>
+#include <cuda_runtime_api.h>
 #include <cstring>
 #include <mutex>
 #include <set>
@@ -43,7 +44,10 @@ void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int 
         // the only unmeasured y state. Coherent => the whole 12-19..12-22 crash/garbage saga collapses to
         // 'skip left y undefined'; still salad => the guard's native_mmvq call itself is wrong for type 8.
         note_fallback("PB7b QSA K/V one -> native_mmvq", bit, type);
-        for (int r = 0; r < n; ++r) std::memset(y + (size_t)r * n_out, 0, (size_t)n_out * sizeof(float));
+        // [pb7b-p2] the host memset only zeroed row 0 (n==1 on the T=1 window left rows 1.. raw VRAM --
+        // a partial-zero artifact, not a defined state). cudaMemsetAsync on the SAME stream zeroes every
+        // row: the only unmeasured y state (uninitialized / partial / native_mmvq / dense_sk all red).
+        cudaMemsetAsync(y, 0, (size_t)n * n_out * sizeof(float), (cudaStream_t) s);
         return;
     }
     if ((mask & bit) && kernels::dense_tc_supported(type, n_in, n_out, w) &&
