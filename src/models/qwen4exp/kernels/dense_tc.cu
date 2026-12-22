@@ -1533,10 +1533,10 @@ bool dense_tc_type_on(int t) noexcept {
 
 DenseTcLayout dense_tc_layout(int type, int n_in, int n_out, const void* w) noexcept {
     if (!dense_tc_supported(type, n_in, n_out, w) || !dense_tc_type_on(type)) return DenseTcLayout::none;
-    if (device_major() < 9) return DenseTcLayout::split;   // [pb7b-t] pre-Hopper: never 'one'/'pair'/'wide' -- the
-    // split/tile bodies carry their own #if >= 900 arms and the dense_proj caller maps non-one layouts to
-    // native_mmvq; the last untested refusal point (layout chooser) after supported/guard/skip all failed
-    // the 12-22 content gate.
+    if (device_major() < 9) return DenseTcLayout::split1;   // [pb7b-t] pre-Hopper: never 'one' (the trap carrier at
+    // :1433) -- the split1 arm (launch_s<T,3,1,1>) carries its own #if >= 900 body and dense_proj maps
+    // non-one layouts to native_mmvq; the last untested refusal point (layout chooser) after supported/guard/
+    // skip all failed the 12-22 content gate.
     switch (type) {
         case 12: return layout_of<12>(w, n_in, n_out);
         case 13: return layout_of<13>(w, n_in, n_out);
