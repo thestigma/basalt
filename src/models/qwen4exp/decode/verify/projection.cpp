@@ -24,7 +24,7 @@ void note_fallback(const char* what, int a, int b) {
 // takes the GDN z and the QSA k/v projections on dense_tc: its batch windows run them faster there.
 void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int n_in, int n_out, int n, void* s) {
     const int mask = kernels::dense_tc_mask() | (n_in == 2048 ? 2 | 32 : 0);
-    // [pb7b-v] PB7b (Astra 12-22 experiment, RE-MEASURED on a correct attr-75 gate): the QSA k/v forced bit (32)
+    // PB7b (Astra 12-22): the QSA k/v forced bit (32) on the 2048-wide shape reached dense_tc_one_kernel
     // (layout_of::one, n_out/16 <= plan_sms) whose one-block body keeps the #elif __trap() arm -- the
     // dense_tc_supported arch clause had regressed (see dense_tc.cu). Guard the one layout on bit 32 only:
     // the witness names the exact trap call; other dispatches keep their recorded numerics.
