@@ -1582,6 +1582,11 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         dense_sk(w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
         return;
     }
+    // [pb7b-s] pre-Hopper: native_mmvq takes every dense_tc call below sm_90 -- the last untested refusal
+    // point (the dispatch entry, after supported/layout/guard/skip all failed the 12-22 content gate). The
+    // kNativeI8Row dense_sk arm above stays first, so kFlash keeps its recorded dense_sk accumulation
+    // (aa47b38cfe); kA3b's type 8/16 QSA k/v reach native_mmvq without the one/pair/wide __trap() arms.
+    if (device_major() < 9) { native_mmvq(type, w, x, y, n_in, n_out, ncols, stream); return; }
     if (ncols > kMaxCols && wide_ok(type, w, x, n_in) && dense_tc_supported(type, n_in, n_out, w)) {
         launch_wide_one(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
         const cudaError_t e = cudaGetLastError();
