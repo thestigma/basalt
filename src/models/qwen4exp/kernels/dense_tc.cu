@@ -56,10 +56,12 @@ int device_major() {
     static const int major = [] {
         int dev = 0, v = 0;
         cudaGetDevice(&dev);
-        // [pb7b-y] f4b2ed0a9's attribute 2 (MAX_BLOCK_DIM_X=1024 on sm_86): the LAST untested cell
-        // (attr-2 + runtime static-init + 1001 exemption). 1024 >= 9 opens every listed type,
-        // exactly the pre-gate c03186f63 eligibility that measured aa47b38cfe.
-        if (cudaDeviceGetAttribute(&v, (cudaDeviceAttr)2 /*MAX_BLOCK_DIM_X*/, dev) != cudaSuccess) {
+        // [pb7b-z] the ONLY unmeasured cell: 95523cfbd's predicate (kNativeI8Row || >= 9) with the
+        // CORRECT attribute (75 = COMPUTE_CAPABILITY_MAJOR) on the RUNTIME static-init timing.
+        // Every measured attr-75 form was lazy/driver-API (b1335fcb7e); every attr-2 form is
+        // row-1 permissiveness (__trap() crash on 6b3959589, silent garbage on 145e25755 per the
+        // 12-22 stress re-run APPENDIX A1). 75 + runtime init + exemption has never been built.
+        if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
             (void) cudaGetLastError();
             return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
         }
