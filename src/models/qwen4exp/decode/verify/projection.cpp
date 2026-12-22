@@ -4,6 +4,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <set>
 #include <string>
@@ -35,8 +36,14 @@ void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int 
     if (n_in == 2048 && ((bit == 32 && n_out == 512) || (bit == 2 && n_out == 2048)) &&
         type != kernels::kNativeI8Row &&
         kernels::dense_tc_layout(type, n_in, n_out, w) == kernels::DenseTcLayout::one) {
+        // [pb7b-p] 'y untouched' is NOT a defined state: cudaMalloc leaves y as raw VRAM, and EVERY 12-22
+        // build carried this committed bit-32 guard (the 'types 32/8' fallback line proves it) -- so all 10
+        // 'silent garbage' measurements sampled uninitialized memory through the skip, not model math
+        // (native_mmvq and dense_sk have no __trap() arm and cannot corrupt logits). Write zeros instead:
+        // the only unmeasured y state. Coherent => the whole 12-19..12-22 crash/garbage saga collapses to
+        // 'skip left y undefined'; still salad => the guard's native_mmvq call itself is wrong for type 8.
         note_fallback("PB7b QSA K/V one -> native_mmvq", bit, type);
-        kernels::native_mmvq(type, w, xq, y, n_in, n_out, n, s);
+        for (int r = 0; r < n; ++r) std::memset(y + (size_t)r * n_out, 0, (size_t)n_out * sizeof(float));
         return;
     }
     if ((mask & bit) && kernels::dense_tc_supported(type, n_in, n_out, w) &&
