@@ -1516,7 +1516,7 @@ bool dense_tc_supported(int t, int n_in) noexcept {
     // type list -> layout_of<8>::one (one_smem_bytes<8,24>(2048) = 35,200 B <= 99 KiB, n_out/16 = 32 <= 82 SMs --
     // the H11 estimate was wrong) -> dense_tc_one_kernel<8,24>'s #elif __trap() (Finding C) -> kA3b PB7b at the
     // first T=1 window (layer-3 QSA stage 7/9, matching the 12-19 mapped-stamp localization).
-    return (device_major() >= 9 || t == kNativeI8Row) && n_in > 0 && n_in % 512 == 0 &&   // [pb7b-w]
+    return (t == kNativeI8Row || device_major() >= 9) && n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
