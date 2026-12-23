@@ -293,7 +293,10 @@ void Verifier::collect_profile() {
     // serve batch never emits on this lane) -- the per-stage wall-clock fingerprint diffs directly against
     // the CPU reference's CK lines (C:/HermesTemp/ka3b/out_full.txt: stage 15=gdn_out, 1=qsa_out, 26=head,
     // 27-29=hc0 split) to find the first diverging stage of the silent token-salad (27 reproduction forms).
-    if (prof_ != nullptr && getenv("ADAMANT_PB7_DUMP") != nullptr) {
+    // [pb7b-d fix] prof_ is a DEVICE pointer unless ADAMANT_PB7_MAP made it cudaHostAlloc-mapped
+    // (lifecycle.cpp:493) -- reading it host-side otherwise segfaults (0xC0000005 at 0x1BB39B6E00,
+    // measured 02:47). The dump is only valid on the mapped word.
+    if (prof_ != nullptr && getenv("ADAMANT_PB7_MAP") != nullptr && getenv("ADAMANT_PB7_DUMP") != nullptr) {
         const size_t npf = (size_t) g_->n_layers * kProfPer + 4;   // g_ is the pointer member (cf. :250)
         std::string d;
         char b64[40];
