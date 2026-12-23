@@ -154,6 +154,9 @@ void stage_scan(const float* x, int64_t n, int slot, unsigned long long* out, vo
 /// [pb7c-t] one float per launch: the float4 sum of n floats (n a multiple of 4) into out[0],
 /// single block (the matched-token trace's scalar column; ADAMANT_PB7_TOK).
 void vec_sum(const float* x, int64_t n, float* out, void* stream);
+/// [pb7c-t2] one float per launch: the sum of n uint8 bytes (as floats) into out[0], single
+/// block -- the Q8_1 rows' byte-sum fingerprint (the float4 float-scan of uint8 bits read nan).
+void vec_bsum(const uint8_t* x, int64_t n, float* out, void* stream);
 
 // ---- a layer whose routed experts are all in VRAM needs nothing from the host
 /// One group's plan, built on the device when every routed expert of its n*k entries is resident: the host pool's

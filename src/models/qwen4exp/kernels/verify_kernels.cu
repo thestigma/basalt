@@ -570,4 +570,25 @@ void vec_sum(const float* x, int64_t n, float* out, void* stream) {
     vec_sum_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>((const float4*) x, (long long) n / 4, out);
 }
 
+namespace {
+// [pb7c-t2] the sum of n uint8 bytes as a float (single block; Q8_1 code/scale fingerprint).
+__global__ void vec_bsum_kernel(const uint8_t* __restrict__ x, long long n, float* __restrict__ out) {
+    float s = 0.f;
+    for (long long i = threadIdx.x; i < n; i += blockDim.x) s += (float) x[i];
+    const int lane = threadIdx.x & 31;
+    for (int o = 16; o; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
+    __shared__ float sw[32];
+    if (lane == 0) sw[threadIdx.x >> 5] = s;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float ss = 0.f;
+        for (int j = 0; j < (int) (blockDim.x >> 5); ++j) ss += sw[j];
+        out[0] = ss;
+    }
+}
+}  // namespace
+void vec_bsum(const uint8_t* x, int64_t n, float* out, void* stream) {
+    vec_bsum_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(x, (long long) n, out);
+}
+
 }  // namespace basalt::kernels

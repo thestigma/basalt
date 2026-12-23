@@ -322,7 +322,7 @@ void Verifier::collect_profile() {
     if (getenv("ADAMANT_PB7_TOK") != nullptr && tok_scr_ != nullptr) {
         float hs[17 * 2];
         if (cudaMemcpy(hs, tok_scr_, sizeof hs, cudaMemcpyDeviceToHost) == cudaSuccess) {
-            static const int tags[] = {0, 1, 2, 5, 6, 7, 16};
+            static const int tags[] = {0, 1, 2, 4, 5, 6, 7, 16};   // [pb7c-t2] tag 4 = Q8_1 pre-recurrence
             std::string td;
             char tb[48];
             for (int tg : tags) {

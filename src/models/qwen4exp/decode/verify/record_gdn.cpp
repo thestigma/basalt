@@ -215,10 +215,16 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
             dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
             if (l == 0) tok(5, v_.z_, (int64_t) n * ZV);   // [pb7c-t] stage 5: the gate rows
+            if (l == 0) tok_b(4, (const uint8_t*) v_.xq_, (int64_t) n * (ZV / 32) * 36);   // [pb7c-t2] Q8_1 BEFORE the recurrence (Sol's stale-activation control)
             ra.o = v_.y_;   // the one-launch body's raw-y writer: a null a.o silently skips the epilogue (the goal-2 bug class -- dec_gdn_rec now refuses it)
             dec_gdn_rec(ra, n, cs);
             stamp(l, 6);
-            if (l == 0) { tok(6, v_.y_, (int64_t) n * N); tok(7, (const float*) v_.xq_, (int64_t) n * (N / 32) * 34); }   // [pb7c-t] stage 6: raw y + the Q8_1 rows out_proj reads
+            // [pb7c-t2] stage 6 width = ZV (the recurrence's output rows, not N); the Q8_1
+            // fingerprint is a BYTE sum (uint8 bits as floats read nan). ADAMANT_PB7_NORM=1
+            // adds the split branch's dec_gdn_rec_norm epilogue after dec_gdn_rec (the A/B).
+            static const bool norm_ab = getenv("ADAMANT_PB7_NORM") != nullptr;
+            if (norm_ab) dec_gdn_rec_norm(ra, n, cs);
+            if (l == 0) { tok(6, v_.y_, (int64_t) n * ZV); tok_b(7, (const uint8_t*) v_.xq_, (int64_t) n * (ZV / 32) * 36); }
             out_proj();
         }
         goto gdn_done;

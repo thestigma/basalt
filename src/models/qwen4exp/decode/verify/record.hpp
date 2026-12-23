@@ -51,6 +51,14 @@ struct Verifier::WindowRecorder {
         cudaMemcpyAsync(slot, x, sizeof(float), cudaMemcpyDeviceToDevice, cs);   // [0] = head
         kernels::vec_sum(x, n, slot + 1, cs);                                    // [1] = sum
     }
+    // [pb7c-t2] the uint8 variant: head byte (as float) + byte-sum into the tag's slot.
+    void tok_b(int tag, const uint8_t* x, int64_t n) {
+        static const bool on = getenv("ADAMANT_PB7_TOK") != nullptr;
+        if (!on || v_.tok_scr_ == nullptr) return;
+        float* slot = v_.tok_scr_ + (size_t) tag * 2;
+        kernels::vec_bsum(x, 1, slot, cs);                                       // [0] = head byte
+        kernels::vec_bsum(x, n, slot + 1, cs);                                   // [1] = byte sum
+    }
     bool lazy_layer(int64_t l) const { return lazy && l < v_.le_ && gdn_idx[(size_t) l] > gdn_first; }
 
     Verifier& v_;
