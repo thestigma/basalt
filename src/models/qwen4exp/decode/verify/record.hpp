@@ -34,6 +34,13 @@ struct Verifier::WindowRecorder {
     void stamp(int64_t l, int i) const {
         if (v_.prof_on_) kernels::gpu_stamp(v_.prof_, (int) (l * kProfPer + i), cs);
     }
+    // [pb7c-f] Sol artifact 2: the (layer, stage) value fingerprint into prof_'s second region
+    // (slot kProfPer * n_layers + 8 + l * 32 + s, sized in lifecycle.cpp; ADAMANT_PB7_STAGE, cached).
+    void stage(int64_t l, int s, const float* x, int64_t n) const {
+        static const bool on = getenv("ADAMANT_PB7_STAGE") != nullptr;
+        if (!on || v_.prof_ == nullptr) return;
+        kernels::stage_scan(x, n, (int) (kProfPer * (int64_t) g.n_layers + 8 + l * 32 + s), v_.prof_, cs);
+    }
     bool lazy_layer(int64_t l) const { return lazy && l < v_.le_ && gdn_idx[(size_t) l] > gdn_first; }
 
     Verifier& v_;

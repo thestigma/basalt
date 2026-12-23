@@ -486,7 +486,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (prof_on_) decode_gaps().host_on = true;
     if (next_ == nullptr && exp_flag("host_ev", 0) != 0) decode_events().enable(4000);
     if (prof_on_) {
-        const size_t np = (size_t) g.n_layers * kProfPer + 8;
+        // [pb7c-f] the stage-value fingerprint (ADAMANT_PB7_STAGE) rides a second region after the
+        // stamps: n_layers * 32 words at offset n_layers * kProfPer + 8.
+        const size_t np = (size_t) g.n_layers * kProfPer + 8 + (size_t) g.n_layers * 32;
         // PB7 diagnostic (ADAMANT_PB7_MAP=1 + --profile 1): the stamps ride a host-MAPPED word instead of
         // device memory -- an async fault kills the device queue, so the after-sync device read never
         // happens; the mapped word still holds the LAST stamp the GPU published before the fault.

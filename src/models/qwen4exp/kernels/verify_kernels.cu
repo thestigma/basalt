@@ -507,4 +507,42 @@ void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
 
+namespace {
+// [pb7c-f] Sol artifact 2: out[i] = the float bits of the stage absmax << 32 | the stage sum in
+// 2^30 quanta (saturating int32). A float4 single-block scan of n floats; one launch per
+// (layer, stage) slot (a signed sum must not travel through unsigned atomicMax).
+// Diagnostics-only, launched under ADAMANT_PB7_STAGE.
+__global__ void stage_scan_kernel(const float4* __restrict__ x, long long n4, int slot, unsigned long long* __restrict__ out) {
+    float s = 0.f, m = 0.f;
+    for (long long i = (long long) threadIdx.x; i < n4; i += blockDim.x) {
+        const float4 v = x[i];
+        s += v.x + v.y + v.z + v.w;
+        const float a = fabsf(v.x), b = fabsf(v.y), c = fabsf(v.z), d = fabsf(v.w);
+        m = fmaxf(fmaxf(fmaxf(m, a), b), fmaxf(c, d));
+    }
+    const int lane = threadIdx.x & 31;
+    for (int o = 16; o; o >>= 1) {
+        s += __shfl_down_sync(0xffffffffu, s, o);
+        m = fmaxf(m, __shfl_down_sync(0xffffffffu, m, o));
+    }
+    __shared__ float sw[32], mw[32];
+    const int wid = threadIdx.x >> 5;
+    if (lane == 0) { sw[wid] = s; mw[wid] = m; }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float ss = 0.f, mm = 0.f;
+        const int nw = (int) (blockDim.x >> 5);
+        for (int j = 0; j < nw; ++j) { ss += sw[j]; mm = fmaxf(mm, mw[j]); }
+        long long q = (long long) llrintf(ss * 1073741824.f);
+        if (q > 0x7FFFFFFFll) q = 0x7FFFFFFFll;
+        if (q < -0x80000000ll) q = -0x80000000ll;
+        out[slot] = ((unsigned long long) __float_as_uint(mm) << 32) | (unsigned long long) (q & 0xFFFFFFFFll);
+    }
+}
+}  // namespace
+void stage_scan(const float* x, int64_t n, int slot, unsigned long long* out, void* stream) {
+    const long long n4 = (long long) n / 4;   // (the recorder passes row multiples of HC*N, both multiples of 4)
+    stage_scan_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>((const float4*) x, n4, slot, out);
+}
+
 }  // namespace basalt::kernels

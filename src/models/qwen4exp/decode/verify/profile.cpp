@@ -288,6 +288,28 @@ void Verifier::collect_profile() {
     dg.draft_end = 0;
     dg.verify_end = at(L, 1);
     ++prof_windows_;
+    // [pb7c-f] Sol artifact 2: --profile + ADAMANT_PB7_STAGE dumps each window's per-(layer,stage)
+    // value fingerprint (word = absmax float bits << 32 | sum in 2^30 quanta, signed int32) from
+    // the prof_h_ readback above -- diff directly against the CPU reference's CK stage rows
+    // (out_full.txt) to pin the first diverging stage of the silent token-salad.
+    if (getenv("ADAMANT_PB7_STAGE") != nullptr && prof_ != nullptr) {
+        const size_t base = (size_t) g_->n_layers * kProfPer + 8;   // g_ is the pointer member (cf. :250)
+        std::string sd;
+        char sb[48];
+        int snz = 0;
+        for (int64_t l = 0; l < g_->n_layers; ++l) {
+            for (int s = 0; s < 32; ++s) {
+                const unsigned long long w = prof_h_[base + (size_t) l * 32 + s];
+                if (w == 0) continue;
+                const float mx = __int_as_float((unsigned int) (w >> 32));
+                const int q = (int) (w & 0xFFFFFFFFull);
+                snprintf(sb, sizeof sb, " %lld.%d=%.4g/%.3f", (long long) l, s, (double) q / 1073741824.0, mx);
+                sd += sb;
+                ++snz;
+            }
+        }
+        basalt::log::info("pb7c-f", "win %zu stages %d:%s", (size_t) prof_windows_, snz, sd.c_str());
+    }
     // [pb7b-d] PB7b bisect instrument: --profile + ADAMANT_PB7_DUMP=1 prints the RAW per-(layer,stage)
     // stamps EVERY window (not just the fault-path :526 dump and not the averaged profile_report the
     // serve batch never emits on this lane) -- the per-stage wall-clock fingerprint diffs directly against

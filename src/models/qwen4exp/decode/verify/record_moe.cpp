@@ -345,6 +345,8 @@ bool Verifier::WindowRecorder::post(size_t sidx) {
         if (!moe_combine_parts(g, l, K, mb, v_.parts_ + (size_t) t * K * N, v_.bo_ + t * N, cs, err)) return false;
     }
     stamp(l, 24);
+    // [pb7c-f] the combine's layer output (CPU ref moe_out boundary)
+    stage(l, 20, v_.hit_out_, (int64_t) n * N);
     return layer_tail(sidx);
 }
 
@@ -390,6 +392,7 @@ bool Verifier::WindowRecorder::layer_tail(size_t sidx) {
     } else if (cvec().covers(l)) {
         cvec_apply(Rt(0), l, n, HC * N, v_.bo_, N, v_.inj2_, HC, true, cs);
     }
+    stage(l, 24, v_.R_, (int64_t) n * HC * N);   // [pb7c-f] the layer's residual out (CPU ref R_out)
     return true;
 }
 

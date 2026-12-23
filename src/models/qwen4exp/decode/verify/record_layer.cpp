@@ -312,6 +312,9 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
         dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (sidx + 1), cs);
     if (ple_side && l == 0 && pass == 0 && !ple_fork()) return false;   // after layer 0's middle: before layer 1's join
     stamp(l, 16);
+    // [pb7c-f] the layer's attention/GDN output as the FFN read sees it: the residual branch's
+    // output rows (bo_) and the mixer's mixed rows, at the CPU reference's stage boundary.
+    stage(l, 16, v_.bo_, (int64_t) n * N);
     bool routed = false;   // the fused read ran the router too
     // the step-9: the guard must test the stream it RECORDS on (:239 picks sh_hi_ when non-null) --
     // checking sh_cs_ while recording on sh_hi_ lets a null sh_hi_ (degenerate init) record nowhere
@@ -537,6 +540,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     else
         quantize_q8_0_scaled(xm, v_.hit_xq_, v_.hit_xs_, (int64_t) n * N, cs);
     stamp(l, 18);
+    stage(l, 18, xm, (int64_t) n * N);   // [pb7c-f] the expert activation rows (CPU ref gr_ffn_mixed)
     return true;
 }
 
