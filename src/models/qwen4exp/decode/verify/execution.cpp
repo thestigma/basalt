@@ -621,13 +621,20 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     if (mix_witness_ != nullptr && getenv("ADAMANT_PB7_MIX") != nullptr && last_pos0_ >= 0) {
         static kernels::HcMixWitness mw_h;   // one dump per serve (the graph rewrites the device block every window)
         static bool dumped = false;
-        // [pb7c-mix fix] value-based latch: the FIRST run_end may precede any graph EXECUTION
-        // (capture settle) -- a plain flag would dump the zero-init block and stay armed forever.
-        // Dump only once the block holds real data (a nonzero lo row or mixed column).
+        // [pb7c-mix fix2] Sol r12 §6: report the mix witness from the SAME executed window as
+        // the oracle replay when both are on (one token identity for both data sets) -- hold
+        // the dump until the oracle's ready marker fires, else fall back to mix_ready alone.
         uint32_t mready = 0;
         if (mix_ready_d_ != nullptr) cudaMemcpy(&mready, mix_ready_d_, sizeof mready, cudaMemcpyDeviceToHost);
-        if (!dumped && mready != 0 && cudaMemcpy(&mw_h, mix_witness_, sizeof mw_h, cudaMemcpyDeviceToHost) == cudaSuccess) {
+        uint32_t oready = 0;
+        if (oracle_ready_d_ != nullptr) cudaMemcpy(&oready, oracle_ready_d_, sizeof oready, cudaMemcpyDeviceToHost);
+        const bool same_window = mready != 0 && (oracle_dev_ == nullptr || oready != 0);   // MIX-only runs: oracle_dev_ null => mix marker suffices
+        if (!dumped && same_window && cudaMemcpy(&mw_h, mix_witness_, sizeof mw_h, cudaMemcpyDeviceToHost) == cudaSuccess) {
             dumped = true;
+            int32_t otok = -1;
+            if (oracle_tok_dev_ != nullptr) cudaMemcpy(&otok, oracle_tok_dev_, sizeof otok, cudaMemcpyDeviceToHost);
+            basalt::log::info("pb7c-mix", "window token=%d snap_token=%d pos=%lld (same-execution coupling, r12 §6)",
+                              (int) last_tokens_[0], (int) otok, (long long) last_pos0_);
             for (int w = 0; w < 2; ++w) {
                 const int col = w == 0 ? 0 : 1089;
                 basalt::log::info("pb7c-mix", "col %d rs=%.9g,%.9g,%.9g,%.9g px=%.9g,%.9g,%.9g,%.9g xn=%.9g,%.9g,%.9g,%.9g",

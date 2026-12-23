@@ -875,14 +875,17 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
                 if (w1) a.mix_witness->lo[1][i] = u.lo[i];
             }
             for (int c = 0; c < HC; ++c) {   // staged slot = c*UPCM_SL + dd: codes at (col/16)*UPCM_CH + 16*slot + col%16, scales at sc[slot*SU8 + g]
+                // [pb7c-mix fix2] Sol r12 §2: the staged CODES live at the smem base (hc_up_copy's
+                // dst = smem + kc*UPCM_CH + 16*slot); u.sc is the SCALES region -- the previous
+                // witness read scales as codes (invalid evidence). Scales: unique tid<8 ownership.
                 if (w0) { const int slot = c * UPCM_SL + dd0;
                     for (int col = tid; col < LR; col += THREADS)
-                        a.mix_witness->staged_q[0][c][col] = reinterpret_cast<const int8_t*>(u.sc)[(col / 16) * UPCM_CH + 16 * slot + (col % 16)];
-                    if (tid < 8) for (int g2 = 0; g2 < 8; ++g2) a.mix_witness->staged_s[0][c][g2] = u.sc[slot * SU8 + g2]; }
+                        a.mix_witness->staged_q[0][c][col] = reinterpret_cast<const int8_t*>(smem)[(col / 16) * UPCM_CH + 16 * slot + (col % 16)];
+                    if (tid < 8) a.mix_witness->staged_s[0][c][tid] = u.sc[slot * SU8 + tid]; }
                 if (w1) { const int slot = c * UPCM_SL + dd1;
                     for (int col = tid; col < LR; col += THREADS)
-                        a.mix_witness->staged_q[1][c][col] = reinterpret_cast<const int8_t*>(u.sc)[(col / 16) * UPCM_CH + 16 * slot + (col % 16)];
-                    if (tid < 8) for (int g2 = 0; g2 < 8; ++g2) a.mix_witness->staged_s[1][c][g2] = u.sc[slot * SU8 + g2]; }
+                        a.mix_witness->staged_q[1][c][col] = reinterpret_cast<const int8_t*>(smem)[(col / 16) * UPCM_CH + 16 * slot + (col % 16)];
+                    if (tid < 8) a.mix_witness->staged_s[1][c][tid] = u.sc[slot * SU8 + tid]; }
             }
         }
     }
