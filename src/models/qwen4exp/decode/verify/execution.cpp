@@ -661,6 +661,21 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                                   std::sqrt(l2a * l2b) > 0 ? dot / std::sqrt(l2a * l2b) : 0.0, na > 0 ? std::sqrt(sd) / na : 0.0);
                 return mi;
             };
+            // [pb7c-r1] CPU out_full.txt logs only mean/std/min/max per stage -- compare the
+            // fused mixed_ DISTRIBUTION (std discriminates gr_attn_mixed 0.80985 vs gdn_out
+            // 0.46775 vs gr_ffn_mixed 0.23503 at tok=0/layer=0 without needing index 0).
+            auto dist = [&](const char* nm, const float* x, int n) {
+                double sum = 0.0, sq = 0.0; float mn = x[0], mx = x[0];
+                for (int i = 0; i < n; ++i) { sum += x[i]; sq += (double) x[i] * x[i]; if (x[i] < mn) mn = x[i]; if (x[i] > mx) mx = x[i]; }
+                const double mean = sum / n;
+                basalt::log::info("pb7c-r1", "%s n=%d mean=%.9e std=%.9e min=%.6e max=%.6e", nm, n, mean,
+                                  std::sqrt(sq / n - mean * mean), mn, mx);
+            };
+            {
+                dist("fused_mixed", fr + 264, 2048);
+                dist("oracle_mixed", ors + 264, 2048);
+                dist("fused_lo", fr + 4, 256);
+            }
             // [pb7c-o fix C] validate the captured residual BEFORE arbitrating: R statistics +
             // the host-computed expected rs per stream (round-8 §4-C).
             {
@@ -675,6 +690,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                     l2 += (double) hr[i] * hr[i];
                     ssc[i / 2048] += (double) hr[i] * hr[i];
                 }
+                dist("captured_R", hr, 8192);   // vs CPU R_in mean -2.459e-06 std 9.260e-03
                 basalt::log::info("pb7c-o", "input token=%d pos=%lld T=1 ready=%u R[0]=%.6g sum=%.6g absmax=%.6g l2=%.6g finite=%d/8192 expected_rs=%.6g,%.6g,%.6g,%.6g",
                                   (int) last_tokens_[0], (long long) last_pos0_, orc_ready, hr[0], sum, mx, std::sqrt(l2), fin,
                                   1.0 / std::sqrt(ssc[0] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[1] / 2048.0 + oracle_eps_),
