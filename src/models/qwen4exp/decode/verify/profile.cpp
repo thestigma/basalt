@@ -294,7 +294,7 @@ void Verifier::collect_profile() {
     // the CPU reference's CK lines (C:/HermesTemp/ka3b/out_full.txt: stage 15=gdn_out, 1=qsa_out, 26=head,
     // 27-29=hc0 split) to find the first diverging stage of the silent token-salad (27 reproduction forms).
     if (prof_ != nullptr && getenv("ADAMANT_PB7_DUMP") != nullptr) {
-        const size_t npf = (size_t) g_.n_layers * kProfPer + 4;
+        const size_t npf = (size_t) g_->n_layers * kProfPer + 4;   // g_ is the pointer member (cf. :250)
         std::string d;
         char b64[40];
         int nz = 0;
