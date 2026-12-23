@@ -19,7 +19,6 @@
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/core/device.hpp"
-#include "basalt/core/vmm.hpp"
 #include "basalt/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
@@ -41,34 +40,6 @@ namespace {
 
 constexpr int kMaxCols = 8;
 constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 codes
-
-// The device's compute-capability major (the file's static-init idiom, as in sm_count() below): the dense_tc
-// kernels' bodies are __CUDA_ARCH__ >= 900 (their #elif arm __trap()s on anything else), so the host gates
-// (dense_tc_supported/wide_ok/dense_tc_pair_supported) must refuse on pre-Hopper too -- the 2048-wide shape's
-// forced bits 2|32 (verify/projection.cpp:26) made an sm_86 build launch the trap kernel (kA3b PB7:
-// 'verify: unspecified launch failure' on the first real request; every other width never forces those bits).
-int device_major() {
-    // PB7b (12-22 final): the RUNTIME cudaDeviceGetAttribute at DYNAMIC INIT (95523cfbd timing) is what the
-    // recorded aa47b38cfe gate ran -- the early primary-context side effect (the 12-20 H2 mechanism) is part
-    // of the green signature's provenance; the lazy/driver-API forms measure b1335fcb7e. Attribute 75
-    // (COMPUTE_CAPABILITY_MAJOR, not f4b2ed0a9's 2 = MAX_BLOCK_DIM_X); the kNativeI8Row exemption below
-    // keeps kFlash on dense_sk and refuses kA3b's type 8 -> native_mmvq (no one-kernel __trap()).
-    static const int major = [] {
-        int dev = 0, v = 0;
-        cudaGetDevice(&dev);
-        // [pb7b-z] the ONLY unmeasured cell: 95523cfbd's predicate (kNativeI8Row || >= 9) with the
-        // CORRECT attribute (75 = COMPUTE_CAPABILITY_MAJOR) on the RUNTIME static-init timing.
-        // Every measured attr-75 form was lazy/driver-API (b1335fcb7e); every attr-2 form is
-        // row-1 permissiveness (__trap() crash on 6b3959589, silent garbage on 145e25755 per the
-        // 12-22 stress re-run APPENDIX A1). 75 + runtime init + exemption has never been built.
-        if (cudaDeviceGetAttribute(&v, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-            (void) cudaGetLastError();
-            return 0;   // unknown: refuse dense_tc, fall back to native_mmvq
-        }
-        return v;
-    }();
-    return major;
-}
 
 template<int TYPE> struct Fmt;
 template<> struct Fmt<8> { static constexpr int SB = 272; };   // eight 34-byte Q8_0 blocks
@@ -1489,9 +1460,7 @@ void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cud
 bool two_ctas(int pb, int n_in) { return 2 * (128 + pb + 16 * (n_in + 16) + 1024) <= 100 * 1024; }
 // the int8-row form takes the wide launch past kMaxCols columns where its tile fits in shared memory
 bool wide_ok(int type, const void* w, const void* x, int n_in) {
-    // PB7: dense_tc_wide.cuh:165/:294 DO carry the #elif __trap() arm for kNativeI8Row too -- the wide path
-    // MUST stay gated to sm_90+ (the 84e617373 form).
-    return device_major() >= 9 && type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
+    return type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
            ((uintptr_t) x & 3) == 0;
 }
 // one matrix: the tree of the layout launch<kNativeI8Row> picks for the shape
@@ -1510,13 +1479,7 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (qsa_mid) includes only the device code
 
 bool dense_tc_supported(int t, int n_in) noexcept {
-    // PB7b (Astra 12-22): the 84e617373 arch clause MUST stay -- d1262ebc9 (N2-drift hunt) removed it, so
-    // dense_tc(8, 2048) passed the type list again (the kNativeI8Row exemption in 95523cfbd/f4b2ed0a9 kept
-    // kFlash's int8-row projections on dense_sk -- the recorded aa47b38cfe). Without the clause
-    // type list -> layout_of<8>::one (one_smem_bytes<8,24>(2048) = 35,200 B <= 99 KiB, n_out/16 = 32 <= 82 SMs --
-    // the H11 estimate was wrong) -> dense_tc_one_kernel<8,24>'s #elif __trap() (Finding C) -> kA3b PB7b at the
-    // first T=1 window (layer-3 QSA stage 7/9, matching the 12-19 mapped-stamp localization).
-    return (t == kNativeI8Row || device_major() >= 9) && n_in > 0 && n_in % 512 == 0 &&
+    return n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
@@ -1533,10 +1496,6 @@ bool dense_tc_type_on(int t) noexcept {
 
 DenseTcLayout dense_tc_layout(int type, int n_in, int n_out, const void* w) noexcept {
     if (!dense_tc_supported(type, n_in, n_out, w) || !dense_tc_type_on(type)) return DenseTcLayout::none;
-    if (device_major() < 9) return DenseTcLayout::split1;   // [pb7b-t] pre-Hopper: never 'one' (the trap carrier at
-    // :1433) -- the split1 arm (launch_s<T,3,1,1>) carries its own #if >= 900 body and dense_proj maps
-    // non-one layouts to native_mmvq; the last untested refusal point (layout chooser) after supported/guard/
-    // skip all failed the 12-22 content gate.
     switch (type) {
         case 12: return layout_of<12>(w, n_in, n_out);
         case 13: return layout_of<13>(w, n_in, n_out);
@@ -1582,11 +1541,6 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         dense_sk(w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
         return;
     }
-    // [pb7b-s] pre-Hopper: native_mmvq takes every dense_tc call below sm_90 -- the last untested refusal
-    // point (the dispatch entry, after supported/layout/guard/skip all failed the 12-22 content gate). The
-    // kNativeI8Row dense_sk arm above stays first, so kFlash keeps its recorded dense_sk accumulation
-    // (aa47b38cfe); kA3b's type 8/16 QSA k/v reach native_mmvq without the one/pair/wide __trap() arms.
-    if (device_major() < 9 && type != kNativeI8Row) { native_mmvq(type, w, x, y, n_in, n_out, ncols, stream); return; }   // [pb7b-s2]
     if (ncols > kMaxCols && wide_ok(type, w, x, n_in) && dense_tc_supported(type, n_in, n_out, w)) {
         launch_wide_one(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
         const cudaError_t e = cudaGetLastError();
@@ -1597,11 +1551,6 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
         return;
     }
     const size_t xrow = (size_t) (n_in / 32) * 36;   // a q8_1 row
-    if (type == kNativeI8Row && device_major() < 9)   // PB7 bisect witness: the dense_sk bypass declined this
-        // call (alignment <16 / n_out %8 / ncols cap) and the trap-kernel tile path is gated off -- native_mmvq takes
-        // the projection instead (different accumulation order -> the recorded N2 hash shifts; see port-log).
-        basalt::log::warn("basalt dense_tc", "kNativeI8Row fallback tile path n_in %d n_out %d ncols %d w_align %d x_align %d -> native_mmvq",
-                          n_in, n_out, ncols, (int) ((uintptr_t) w & 15), (int) ((uintptr_t) x & 3));
     for (int c0 = 0; c0 < std::max(ncols, 1); c0 += kMaxCols)
         dense_tc_tile(type, w, (const uint8_t*) x + (size_t) c0 * xrow, y + (size_t) c0 * n_out, n_in, n_out,
                       std::min(kMaxCols, ncols - c0), stream);
@@ -1611,7 +1560,7 @@ bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
     auto ok = [&](int t) {
         return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
     };
-    if (device_major() < 9 || !ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
+    if (!ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
     const int tb = 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
     return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= 99 * 1024;
 }
