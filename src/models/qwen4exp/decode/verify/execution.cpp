@@ -490,6 +490,28 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     static const bool pb7_trace = pb7_launch_trace();
     const cudaError_t lze = (lz_s_ != nullptr) ? cudaStreamSynchronize(lz_s_) : cudaSuccess;
     const cudaError_t se = cudaStreamSynchronize(cs_);
+    // [pb7c-l fix] Sol artifact 1 at the run_end seam: the serve path samples in run_begin
+    // (:254, pre-capture) and reads h_out_ here post-replay; the graph re-records the sample
+    // kernel, so head_logits_ + h_out_ at THIS sync are the exact per-row values of the
+    // replayed window. --profile + ADAMANT_PB7_LOGITS=1; host readback, no kernel change.
+    if (basalt::core::diagnostics().profile && getenv("ADAMANT_PB7_LOGITS") != nullptr && head_logits_ != nullptr) {
+        const int64_t NV = (int64_t) n_vocab_;
+        for (int t = 0; t < T && t < kVerifyHostMaxT; ++t) {
+            const float* row = head_logits_ + (size_t) t * (size_t) NV;
+            int best = 0;
+            float b0 = row[0], b1 = 0.f, b2 = 0.f;
+            int i1 = 0, i2 = 0;
+            for (int64_t v = 1; v < NV; ++v) {
+                const float x = row[v];
+                if (x > b0) { b2 = b1; i2 = i1; b1 = b0; i1 = best; b0 = x; best = (int) v; }
+                else if (x > b1) { b2 = b1; i2 = i1; b1 = x; i1 = (int) v; }
+                else if (x > b2) { b2 = x; i2 = (int) v; }
+            }
+            basalt::log::info("pb7c-l", "win %llu row %d: id=%d v=%.4f top2=%d/%.4f top3=%d/%.4f emitted=%d",
+                              (unsigned long long) windows, t, best, b0, i1, b1, i2, b2,
+                              ((volatile int32_t*) h_out_)[t]);
+        }
+    }
     const cudaError_t pb7_sticky = pb7_trace ? cudaGetLastError() : cudaSuccess;   // peek+clear; re-posted below
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
@@ -590,27 +612,6 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         if (cudaStreamSynchronize(cs_) != cudaSuccess) {   // m_out_ is the mapped h_out_: synced, it is readable
             err = "verify: the head sampling failed";
             return false;
-        }
-        // [pb7c-l] Sol artifact 1: --profile + ADAMANT_PB7_LOGITS=1 dumps the exact per-row head
-        // logits (argmax id/value + top-5 spread) beside the emitted ids, for one red T>1 window.
-        // Host readback after the sync above; no kernel change, no new allocation.
-        if (basalt::core::diagnostics().profile && getenv("ADAMANT_PB7_LOGITS") != nullptr) {
-            const int64_t NV = (int64_t) n_vocab_;
-            for (int t = 0; t < T && t < kVerifyHostMaxT; ++t) {
-                const float* row = head_logits_ + (size_t) t * (size_t) NV;
-                int best = 0;
-                float b0 = row[0], b1 = 0.f, b2 = 0.f;
-                int i1 = 0, i2 = 0;
-                for (int64_t v = 1; v < NV; ++v) {
-                    const float x = row[v];
-                    if (x > b0) { b2 = b1; i2 = i1; b1 = b0; i1 = best; b0 = x; best = (int) v; }
-                    else if (x > b1) { b2 = b1; i2 = i1; b1 = x; i1 = (int) v; }
-                    else if (x > b2) { b2 = x; i2 = (int) v; }
-                }
-                basalt::log::info("pb7c-l", "win %llu row %d: id=%d v=%.4f top2=%d/%.4f top3=%d/%.4f emitted=%d",
-                                  (unsigned long long) windows, t, best, b0, i1, b1, i2, b2,
-                                  ((volatile int32_t*) h_out_)[t]);
-            }
         }
     }
     gm.mark(2);
