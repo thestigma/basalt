@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <utility>
@@ -287,6 +288,24 @@ void Verifier::collect_profile() {
     dg.draft_end = 0;
     dg.verify_end = at(L, 1);
     ++prof_windows_;
+    // [pb7b-d] PB7b bisect instrument: --profile + ADAMANT_PB7_DUMP=1 prints the RAW per-(layer,stage)
+    // stamps EVERY window (not just the fault-path :526 dump and not the averaged profile_report the
+    // serve batch never emits on this lane) -- the per-stage wall-clock fingerprint diffs directly against
+    // the CPU reference's CK lines (C:/HermesTemp/ka3b/out_full.txt: stage 15=gdn_out, 1=qsa_out, 26=head,
+    // 27-29=hc0 split) to find the first diverging stage of the silent token-salad (27 reproduction forms).
+    if (prof_ != nullptr && getenv("ADAMANT_PB7_DUMP") != nullptr) {
+        const size_t npf = (size_t) g->n_layers * kProfPer + 4;
+        std::string d;
+        char b64[40];
+        int nz = 0;
+        for (size_t i = 0; i < npf; ++i) {
+            if (prof_[i] == 0) continue;
+            ++nz;
+            std::snprintf(b64, sizeof b64, " %zu.%zu=%llu", i / kProfPer, i % kProfPer, prof_[i] % 1000000000ull);
+            d += b64;
+        }
+        basalt::log::warn("basalt pb7", "dump win %lld stamps %d:%s", (long long) prof_windows_, nz, d.c_str());
+    }
 }
 
 }  // namespace basalt::core
