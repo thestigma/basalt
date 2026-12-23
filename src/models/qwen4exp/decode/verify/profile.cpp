@@ -289,7 +289,7 @@ void Verifier::collect_profile() {
     dg.verify_end = at(L, 1);
     ++prof_windows_;
     // [pb7c-f] Sol artifact 2: --profile + ADAMANT_PB7_STAGE dumps each window's per-(layer,stage)
-    // value fingerprint (word = absmax float bits << 32 | sum in 2^30 quanta, signed int32) from
+    // value fingerprint (word = absmax float bits << 32 | sum in 2^-14 quanta, signed int32) from
     // the prof_h_ readback above -- diff directly against the CPU reference's CK stage rows
     // (out_full.txt) to pin the first diverging stage of the silent token-salad.
     if (getenv("ADAMANT_PB7_STAGE") != nullptr && prof_ != nullptr) {
@@ -305,7 +305,7 @@ void Verifier::collect_profile() {
                 float mx;
                 memcpy(&mx, &mb, sizeof mx);   // host bitcast (__int_as_float is device-only)
                 const int q = (int) (w & 0xFFFFFFFFull);
-                snprintf(sb, sizeof sb, " %lld.%d=%.4g/%.3f", (long long) l, s, (double) q / 1073741824.0, mx);
+                snprintf(sb, sizeof sb, " %lld.%d=%.4g/%.3f", (long long) l, s, (double) q / 16384.0, mx);
                 sd += sb;
                 ++snz;
             }

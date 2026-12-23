@@ -509,7 +509,7 @@ void gpu_stamp(unsigned long long* buf, int i, void* stream) {
 
 namespace {
 // [pb7c-f] Sol artifact 2: out[i] = the float bits of the stage absmax << 32 | the stage sum in
-// 2^30 quanta (saturating int32). A float4 single-block scan of n floats; one launch per
+// 2^-14 quanta (saturating int32). A float4 single-block scan of n floats; one launch per
 // (layer, stage) slot (a signed sum must not travel through unsigned atomicMax).
 // Diagnostics-only, launched under ADAMANT_PB7_STAGE.
 __global__ void stage_scan_kernel(const float4* __restrict__ x, long long n4, int slot, unsigned long long* __restrict__ out) {
@@ -533,7 +533,7 @@ __global__ void stage_scan_kernel(const float4* __restrict__ x, long long n4, in
         float ss = 0.f, mm = 0.f;
         const int nw = (int) (blockDim.x >> 5);
         for (int j = 0; j < nw; ++j) { ss += sw[j]; mm = fmaxf(mm, mw[j]); }
-        long long q = (long long) llrintf(ss * 1073741824.f);
+        long long q = (long long) llrintf(ss * 65536.f);   // 2^-14 quanta: T*HC*N rows sum to O(1e5), 2^30 saturated
         if (q > 0x7FFFFFFFll) q = 0x7FFFFFFFll;
         if (q < -0x80000000ll) q = -0x80000000ll;
         out[slot] = ((unsigned long long) __float_as_uint(mm) << 32) | (unsigned long long) (q & 0xFFFFFFFFll);
