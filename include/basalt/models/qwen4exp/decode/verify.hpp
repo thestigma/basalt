@@ -904,7 +904,14 @@ private:
     const uint16_t* oracle_w_up_ = nullptr;   //  pass raw scale pointers)
     const uint16_t* oracle_w_inject_ = nullptr;
     float oracle_eps_ = 0.f;
-    bool oracle_captured_ = false;            // one-shot: the first l==0/pass==0/n==1 HC8 read
+    bool oracle_reported_ = false;              // [pb7c-o fix A] one replay per serve (the snapshot
+                                                // nodes record into EVERY eligible graph: a
+                                                // capture-time one-shot left the executed graph's
+                                                // copies out, so R/rs/lo/mixed were all-zero)
+    uint32_t* oracle_ready_d_ = nullptr;        // [pb7c-o fix B] device marker: memset 0 before
+                                                // cudaGraphLaunch, memset 1 after the last snapshot
+                                                // copy INSIDE the recorded read -> only an
+                                                // executed graph's replay may invoke the oracle
     float oracle_fused_rs_[4] = {}, oracle_fused_lo_[256] = {};
     float oracle_fused_inj_[4] = {}, oracle_fused_mixed_[2048] = {};
     int32_t *ids_ = nullptr, *hit_slot_ = nullptr, *hit_dst_ = nullptr, *hit_count_ = nullptr;

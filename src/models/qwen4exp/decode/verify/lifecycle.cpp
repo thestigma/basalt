@@ -195,6 +195,7 @@ Verifier::~Verifier() {
     if (fence_ev_) { cudaEventDestroy(fence_ev_); fence_ev_ = nullptr; }
     if (prof_) cudaFree(prof_);
     if (oracle_dev_) cudaFree(oracle_dev_);   // [pb7c-o] after the captured graphs are gone (destruction order: this runs in ~Verifier)
+    if (oracle_ready_d_) cudaFree(oracle_ready_d_);
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
     if (slot_off_d_) cudaFree(slot_off_d_);
@@ -509,8 +510,12 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         // [pb7c-o] the oracle storage: R 8192 + (fused|oracle) x (rs 4 + lo 256 + inj 4 +
         // mixed 2048) 2*2312 floats + 3 * 2304 B Q8_1 (fused xq, oracle xq, requant fused)
         if (getenv("ADAMANT_PB7_ORACLE") != nullptr &&
-            cudaMalloc((void**) &oracle_dev_, (8192 + 2 * 2312) * sizeof(float) + 3 * 2304) != cudaSuccess) {
-            oracle_dev_ = nullptr;
+            cudaMalloc((void**) &oracle_dev_, (8192 + 2 * 2312) * sizeof(float) + 3 * 2304) == cudaSuccess &&
+            cudaMalloc((void**) &oracle_ready_d_, sizeof(uint32_t)) == cudaSuccess) {
+            cudaMemset(oracle_dev_, 0, (8192 + 2 * 2312) * sizeof(float) + 3 * 2304);
+            cudaMemset(oracle_ready_d_, 0, sizeof(uint32_t));
+        } else {
+            oracle_dev_ = nullptr;   // [pb7c-o] any failure disables the whole diagnostic
             cudaGetLastError();
         }
     }

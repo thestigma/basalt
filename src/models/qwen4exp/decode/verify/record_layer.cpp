@@ -232,8 +232,9 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
             // at run_end the production buffers are reused by later layers. PDL is off under
             // --profile, so these follow the producer in ordinary stream order.
             static const bool orc = getenv("ADAMANT_PB7_ORACLE") != nullptr;
-            const bool orc_on = orc && l == 0 && pass == 0 && n == 1 && !v_.oracle_captured_ &&
-                                h.i8_down == nullptr && h.i8_up == nullptr && !hc_fp8_mix_has(h.w_down);
+            const bool orc_on = orc && v_.oracle_dev_ != nullptr && l == 0 && pass == 0 && n == 1 && !h.apply &&
+                                !v_.batch_rec_ &&
+                                h.i8_down == nullptr && h.i8_up == nullptr && !hc_fp8_mix_has(h.w_down);   // [pb7c-o fix A] no capture-time one-shot: the nodes record into every eligible graph
             if (orc_on) {
                 float* d = v_.oracle_dev_;   // layout: R 8192 | fused(rs4 lo256 inj4 mixed2048)=2312 | oracle 2312 | xq 3*2304B
                 cudaMemcpyAsync(d, h.R, 8192 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
@@ -247,8 +248,8 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
                 cudaMemcpyAsync(d + 8196, h.lo, 256 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
                 cudaMemcpyAsync(d + 8452, h.inject_out, 4 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
                 cudaMemcpyAsync(d + 8456, h.mixed, 2048 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
-                cudaMemcpyAsync(d + (8192 + 2 * 2312) * sizeof(float), h.xq, 2304, cudaMemcpyDeviceToDevice, cs);   // fused inline Q8_1
-                v_.oracle_captured_ = true;
+                cudaMemcpyAsync(reinterpret_cast<unsigned char*>(d) + (8192 + 2 * 2312) * sizeof(float), h.xq, 2304, cudaMemcpyDeviceToDevice, cs);   // [pb7c-o fix D0] the OLD form indexed d (float*) by BYTES: xq copied 18,368 B past the block's end
+                cudaMemsetAsync(v_.oracle_ready_d_, 1, sizeof(uint32_t), cs);   // [pb7c-o fix B] the executed graph publishes the marker
             }
         } else {
             gr_read_group(0, pending, v_.inj2_, v_.inj_);

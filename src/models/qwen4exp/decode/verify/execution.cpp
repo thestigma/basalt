@@ -215,6 +215,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         if (tail) { release_gpu_waits(5000); (void) peer_released(); }
         return false;
     }
+    if (oracle_ready_d_ != nullptr) cudaMemsetAsync(oracle_ready_d_, 0, sizeof(uint32_t), cs_);   // [pb7c-o fix B] the executed graph must re-publish 1
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
     if (pb7_launch_trace()) {
         basalt::log::warn("basalt pb7", "launch T %d pos %lld ar %d in_place %d commit_pend %d lazy %d last_rec %s: graph %s",
@@ -614,8 +615,10 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // kernels at T=1) on the snapshotted R + original weight keys (its own hc8_view() lookup),
     // then native_quantize_q8_1 of both mixed vectors for the two Q8_1 comparisons (§7).
     // One-shot: the first post-capture window; the sync excludes concurrent scratch users.
-    if (oracle_captured_ && oracle_dev_ != nullptr) {
-        oracle_captured_ = false;   // one replay per serve
+    uint32_t orc_ready = 0;
+    if (!oracle_reported_ && oracle_dev_ != nullptr && oracle_ready_d_ != nullptr &&
+        cudaMemcpy(&orc_ready, oracle_ready_d_, sizeof orc_ready, cudaMemcpyDeviceToHost) == cudaSuccess && orc_ready != 0) {
+        oracle_reported_ = true;   // [pb7c-o fix A/B] one successful replay per serve; the marker proves the EXECUTED graph ran the snapshot nodes
         float* d = oracle_dev_;
         float* f_rs = d + 8192;             // fused: rs4 lo256 inj4 mixed2048 (captured in record_layer)
         float* o_rs = f_rs + 2312;          // oracle outputs (same layout)
@@ -625,6 +628,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         ref.w_norm = oracle_w_norm_; ref.w_down = oracle_w_down_;
         ref.w_up = oracle_w_up_; ref.w_inject = oracle_w_inject_; ref.eps = oracle_eps_;
         ref.rs = o_rs; ref.lo = o_rs + 4; ref.inject_out = o_rs + 260; ref.mixed = o_rs + 264;
+        ref.abort = basalt::kernels::wait_abort_device_word();   // [pb7c-o fix D] the round-7 §5 form was never wired
         const bool ok = hc8_gr_read_multi(&ref, 1, 2048, 4, cs_);
         native_quantize_q8_1(o_rs + 264, qx + 2304, 2048, 1, cs_);        // oracle mixed -> Q8_1
         native_quantize_q8_1(f_rs + 264, qx + 2 * 2304, 2048, 1, cs_);    // fused mixed -> Q8_1 (requant)
@@ -649,16 +653,37 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                     const double e = std::fabs((double) a[i] - b[i]);
                     if (e > mx) { mx = e; mi = i; }
                 }
-                const double l2 = std::sqrt(l2a * l2b);
-                basalt::log::info("pb7c-o", "%s n=%d fin=%d/%d max=%.6g@%d (%.6g vs %.6g) relL2=%.4g cos=%.6g",
-                                  nm, n, fa, fb, mx, mi, a[mi], b[mi], l2 > 0 ? mx / l2 : 0.0,
-                                  l2 > 0 ? dot / l2 : 0.0);
+                double sd = 0.0;   // [pb7c-o fix D] true relative L2: sqrt(sum (a-b)^2) / ||a||
+                for (int i = 0; i < n; ++i) sd += ((double) a[i] - b[i]) * ((double) a[i] - b[i]);
+                const double na = std::sqrt(l2a);
+                basalt::log::info("pb7c-o", "%s n=%d fin=%d/%d max=%.6g@%d%s cos=%.6g relL2=%.4g",
+                                  nm, n, fa, fb, mx, mi, mi >= 0 ? "" : " (never written)",
+                                  std::sqrt(l2a * l2b) > 0 ? dot / std::sqrt(l2a * l2b) : 0.0, na > 0 ? std::sqrt(sd) / na : 0.0);
                 return mi;
             };
-            basalt::log::info("pb7c-o", "raw fused rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g | oracle rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g mixed0..3=%.6g,%.6g,%.6g,%.6g",
-                              fr[0], fr[1], fr[2], fr[3], fr[4], fr[5], fr[6], fr[7], fr[260], fr[261], fr[262], fr[263],
-                              ors[0], ors[1], ors[2], ors[3], ors[4], ors[5], ors[6], ors[7], ors[260], ors[261], ors[262], ors[263],
-                              ors[264], ors[265], ors[266], ors[267]);
+            // [pb7c-o fix C] validate the captured residual BEFORE arbitrating: R statistics +
+            // the host-computed expected rs per stream (round-8 §4-C).
+            {
+                float* snapR = oracle_dev_;
+                float hr[8192];
+                cudaMemcpy(hr, snapR, sizeof hr, cudaMemcpyDeviceToHost);
+                double sum = 0.0, mx = 0.0, l2 = 0.0; int fin = 0;
+                double ssc[4] = {0, 0, 0, 0};
+                for (int i = 0; i < 8192; ++i) {
+                    if (std::isfinite(hr[i])) ++fin;
+                    sum += hr[i]; const double a = std::fabs((double) hr[i]); if (a > mx) mx = a;
+                    l2 += (double) hr[i] * hr[i];
+                    ssc[i / 2048] += (double) hr[i] * hr[i];
+                }
+                basalt::log::info("pb7c-o", "input token=%d pos=%lld T=1 ready=%u R[0]=%.6g sum=%.6g absmax=%.6g l2=%.6g finite=%d/8192 expected_rs=%.6g,%.6g,%.6g,%.6g",
+                                  (int) last_tokens_[0], (long long) last_pos0_, orc_ready, hr[0], sum, mx, std::sqrt(l2), fin,
+                                  1.0 / std::sqrt(ssc[0] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[1] / 2048.0 + oracle_eps_),
+                                  1.0 / std::sqrt(ssc[2] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[3] / 2048.0 + oracle_eps_));
+                basalt::log::info("pb7c-o", "raw fused rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g | oracle rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g mixed0..3=%.6g,%.6g,%.6g,%.6g",
+                                  fr[0], fr[1], fr[2], fr[3], fr[4], fr[5], fr[6], fr[7], fr[260], fr[261], fr[262], fr[263],
+                                  ors[0], ors[1], ors[2], ors[3], ors[4], ors[5], ors[6], ors[7], ors[260], ors[261], ors[262], ors[263],
+                                  ors[264], ors[265], ors[266], ors[267]);
+            }
             stat("rs", fr, ors, 4);
             stat("lo", fr + 4, ors + 4, 256);
             stat("inject", fr + 260, ors + 260, 4);
