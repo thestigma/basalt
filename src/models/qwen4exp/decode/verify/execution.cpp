@@ -591,6 +591,27 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
             err = "verify: the head sampling failed";
             return false;
         }
+        // [pb7c-l] Sol artifact 1: --profile + ADAMANT_PB7_LOGITS=1 dumps the exact per-row head
+        // logits (argmax id/value + top-5 spread) beside the emitted ids, for one red T>1 window.
+        // Host readback after the sync above; no kernel change, no new allocation.
+        if (basalt::core::diagnostics().profile && getenv("ADAMANT_PB7_LOGITS") != nullptr) {
+            const int64_t NV = (int64_t) n_vocab_;
+            for (int t = 0; t < T && t < kVerifyHostMaxT; ++t) {
+                const float* row = head_logits_ + (size_t) t * (size_t) NV;
+                int best = 0;
+                float b0 = row[0], b1 = 0.f, b2 = 0.f;
+                int i1 = 0, i2 = 0;
+                for (int64_t v = 1; v < NV; ++v) {
+                    const float x = row[v];
+                    if (x > b0) { b2 = b1; i2 = i1; b1 = b0; i1 = best; b0 = x; best = (int) v; }
+                    else if (x > b1) { b2 = b1; i2 = i1; b1 = x; i1 = (int) v; }
+                    else if (x > b2) { b2 = x; i2 = (int) v; }
+                }
+                basalt::log::info("pb7c-l", "win %llu row %d: id=%d v=%.4f top2=%d/%.4f top3=%d/%.4f emitted=%d",
+                                  (unsigned long long) windows, t, best, b0, i1, b1, i2, b2,
+                                  ((volatile int32_t*) h_out_)[t]);
+            }
+        }
     }
     gm.mark(2);
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
