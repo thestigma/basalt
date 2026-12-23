@@ -496,8 +496,21 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // replayed window. --profile + ADAMANT_PB7_LOGITS=1; host readback, no kernel change.
     if (basalt::core::diagnostics().profile && getenv("ADAMANT_PB7_LOGITS") != nullptr && head_logits_ != nullptr) {
         const int64_t NV = (int64_t) n_vocab_;
-        for (int t = 0; t < T && t < kVerifyHostMaxT; ++t) {
-            const float* row = head_logits_ + (size_t) t * (size_t) NV;
+        // head_logits_ is a DEVICE word (lifecycle.cpp b.take): read it back once per window into
+        // a static host staging buffer (the row scan below is then plain host memory).
+        static float* stage = nullptr;
+        static int64_t stage_rows = 0;
+        const int rows_want = T < kVerifyHostMaxT ? T : kVerifyHostMaxT;
+        if (stage == nullptr || (int64_t) rows_want > stage_rows) {
+            if (stage != nullptr) cudaFreeHost(stage);
+            const int64_t nb = (int64_t) rows_want * NV * (int64_t) sizeof(float);
+            if (cudaMallocHost((void**) &stage, (size_t) nb) != cudaSuccess) { stage = nullptr; }
+            else stage_rows = rows_want;
+        }
+        if (stage != nullptr &&
+            cudaMemcpy(stage, head_logits_, (size_t) rows_want * (size_t) NV * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess) {
+        for (int t = 0; t < rows_want; ++t) {
+            const float* row = stage + (size_t) t * (size_t) NV;
             int best = 0;
             float b0 = row[0], b1 = 0.f, b2 = 0.f;
             int i1 = 0, i2 = 0;
@@ -510,6 +523,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
             basalt::log::info("pb7c-l", "win %llu row %d: id=%d v=%.4f top2=%d/%.4f top3=%d/%.4f emitted=%d",
                               (unsigned long long) windows, t, best, b0, i1, b1, i2, b2,
                               ((volatile int32_t*) h_out_)[t]);
+        }
         }
     }
     const cudaError_t pb7_sticky = pb7_trace ? cudaGetLastError() : cudaSuccess;   // peek+clear; re-posted below
