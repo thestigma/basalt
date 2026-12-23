@@ -908,6 +908,8 @@ private:
                                                 // nodes record into EVERY eligible graph: a
                                                 // capture-time one-shot left the executed graph's
                                                 // copies out, so R/rs/lo/mixed were all-zero)
+    int32_t* oracle_tok_dev_ = nullptr;       // [pb7c-o fix2] the device token id the recorded
+                                                // read processed (identity witness, Sol r10 §4)
     uint32_t* oracle_ready_d_ = nullptr;        // [pb7c-o fix B] device marker: memset 0 before
                                                 // cudaGraphLaunch, memset 1 after the last snapshot
                                                 // copy INSIDE the recorded read -> only an

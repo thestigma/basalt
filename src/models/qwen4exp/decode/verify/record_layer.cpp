@@ -237,6 +237,10 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
                                 h.i8_down == nullptr && h.i8_up == nullptr && !hc_fp8_mix_has(h.w_down);   // [pb7c-o fix A] no capture-time one-shot: the nodes record into every eligible graph
             if (orc_on) {
                 float* d = v_.oracle_dev_;   // layout: R 8192 | fused(rs4 lo256 inj4 mixed2048)=2312 | oracle 2312 | xq 3*2304B
+                // [pb7c-o fix2] Sol r10 §4 identity witness: the device token the recorded read
+                // really processed, copied immediately before the R_ snapshot (compared against
+                // last_tokens_[0] at replay -- eliminates 'which request owned this snapshot').
+                cudaMemcpyAsync(v_.oracle_tok_dev_, v_.tok_, sizeof(int32_t), cudaMemcpyDeviceToDevice, cs);
                 cudaMemcpyAsync(d, h.R, 8192 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
                 v_.oracle_w_norm_ = h.w_norm; v_.oracle_w_down_ = h.w_down;
                 v_.oracle_w_up_ = h.w_up; v_.oracle_w_inject_ = h.w_inject; v_.oracle_eps_ = h.eps;

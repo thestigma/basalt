@@ -196,6 +196,7 @@ Verifier::~Verifier() {
     if (prof_) cudaFree(prof_);
     if (oracle_dev_) cudaFree(oracle_dev_);   // [pb7c-o] after the captured graphs are gone (destruction order: this runs in ~Verifier)
     if (oracle_ready_d_) cudaFree(oracle_ready_d_);
+    if (oracle_tok_dev_) cudaFree(oracle_tok_dev_);
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
     if (slot_off_d_) cudaFree(slot_off_d_);
@@ -511,7 +512,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         // mixed 2048) 2*2312 floats + 3 * 2304 B Q8_1 (fused xq, oracle xq, requant fused)
         if (getenv("ADAMANT_PB7_ORACLE") != nullptr &&
             cudaMalloc((void**) &oracle_dev_, (8192 + 2 * 2312) * sizeof(float) + 3 * 2304) == cudaSuccess &&
-            cudaMalloc((void**) &oracle_ready_d_, sizeof(uint32_t)) == cudaSuccess) {
+            cudaMalloc((void**) &oracle_ready_d_, sizeof(uint32_t)) == cudaSuccess &&
+            cudaMalloc((void**) &oracle_tok_dev_, sizeof(int32_t)) == cudaSuccess) {
             cudaMemset(oracle_dev_, 0, (8192 + 2 * 2312) * sizeof(float) + 3 * 2304);
             cudaMemset(oracle_ready_d_, 0, sizeof(uint32_t));
         } else {

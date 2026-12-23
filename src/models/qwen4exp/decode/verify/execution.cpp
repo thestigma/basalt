@@ -691,8 +691,10 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                     ssc[i / 2048] += (double) hr[i] * hr[i];
                 }
                 dist("captured_R", hr, 8192);   // vs CPU R_in mean -2.459e-06 std 9.260e-03
-                basalt::log::info("pb7c-o", "input token=%d pos=%lld T=1 ready=%u R[0]=%.6g sum=%.6g absmax=%.6g l2=%.6g finite=%d/8192 expected_rs=%.6g,%.6g,%.6g,%.6g",
-                                  (int) last_tokens_[0], (long long) last_pos0_, orc_ready, hr[0], sum, mx, std::sqrt(l2), fin,
+                int32_t otok = -1;
+                if (oracle_tok_dev_) cudaMemcpy(&otok, oracle_tok_dev_, sizeof otok, cudaMemcpyDeviceToHost);
+                basalt::log::info("pb7c-o", "input token=%d pos=%lld T=1 ready=%u snap_token=%d match=%d R[0]=%.6g sum=%.6g absmax=%.6g l2=%.6g finite=%d/8192 expected_rs=%.6g,%.6g,%.6g,%.6g",
+                                  (int) last_tokens_[0], (long long) last_pos0_, orc_ready, (int) otok, (int) (otok == last_tokens_[0]), hr[0], sum, mx, std::sqrt(l2), fin,
                                   1.0 / std::sqrt(ssc[0] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[1] / 2048.0 + oracle_eps_),
                                   1.0 / std::sqrt(ssc[2] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[3] / 2048.0 + oracle_eps_));
                 basalt::log::info("pb7c-o", "raw fused rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g | oracle rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g mixed0..3=%.6g,%.6g,%.6g,%.6g",
