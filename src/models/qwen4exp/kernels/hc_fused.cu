@@ -178,7 +178,10 @@ struct alignas(256) HcCtr {
     unsigned v;
 };
 struct HcSync {
-    HcCtr q, up, exit, epoch;
+    // [pb7c-3A] Sol round-6 Patch-3A: the 0.8.0 down-completion counter (7cce35abf) -- the
+    // narrow read's producers red.release one increment per claimed DOWN item and the up
+    // items acquire-wait down == CN_ND before reading the plain-FP32 intermediates.
+    HcCtr q, down, up, exit, epoch;
 };
 __device__ HcSync g_hc_sync[NSLOT];
 static_assert(sizeof(g_hc_q8cnt) / sizeof(g_hc_q8cnt[0]) == NSLOT, "a q8_1 count set per counter set");
@@ -192,10 +195,12 @@ struct HcLaunch {
     int early;       // 1: the next kernel let in at the start; 2: once the previous kernel is done
     int chain;       // a later tile of a wide window: no wait at the start (the first tile's wait covers the kernel
                      // before the read), the previous tile awaited at the end instead
-    // the down items' dot products [MAXT][CN_HS][CN_ROWS] and the half-streams' sums of squares [MAXT][CN_HS], each
-    // tagged with the read's tag (tag << 32 | f32 bits): an up item reads them as they arrive, no count and no copy
-    unsigned long long* cnp;
-    unsigned long long* cns;
+    // the down items' dot products [MAXT][CN_HS][CN_ROWS] and the half-streams' sums of squares [MAXT][CN_HS].
+    // [pb7c-3A] 0.8.0 contract: PLAIN FP32, ordered by the sy->down release counter (the tagged
+    // tag<<32|f32 publication was the 0.7.1 carrier's alternative to the count; 7cce35abf
+    // restored the counter upstream and reports bitwise-unchanged outputs).
+    float* cnp;
+    float* cns;
     float* t10_dummy;                      // [NE] fixed logits for the top-10's dry run
     float* t10_scratch;                    // [nb][2 * KT] its outputs
     unsigned long long* lg64;              // [MAXT][NE] logits tagged with the read's epoch (tag << 32 | f32 bits)
@@ -511,8 +516,7 @@ struct CnXq {
     int qstride = 0;
 };
 template <int T, int QM = 0>
-__device__ void cn_x(const HcFusedArgs& a, int hs, int tid, char* smem, float* part, float* cns, bool ss, CnXq xq = {},
-                     unsigned long long* cns64 = nullptr, unsigned tag = 0) {
+__device__ void cn_x(const HcFusedArgs& a, int hs, int tid, char* smem, float* part, float* cns, bool ss, CnXq xq = {}) {   // [pb7c-3A] the tagged cns64/tag args are gone
     constexpr int NV = CN_W / 4 / THREADS + 1;   // float4 per thread and token: tid, then THREADS + tid when in range
     const int c = hs >> 1, lane = tid & 31, warp = tid >> 5;
     float4 r[T][NV], bb[T][NV], g[NV];
@@ -582,15 +586,13 @@ __device__ void cn_x(const HcFusedArgs& a, int hs, int tid, char* smem, float* p
     if (ss && tid < T) {
         float s = 0.0f;
         for (int w = 0; w < WARPS; ++w) s += part[tid * WARPS + w];
-        if (cns64 != nullptr) st_tagged(cns64 + tid * CN_HS + hs, s, tag);
-        else cns[tid * CN_HS + hs] = s;
+        cns[tid * CN_HS + hs] = s;   // [pb7c-3A] plain FP32 publish
     }
 }
 // Warp w: rows 4 w .. 4 w + 3 against every token, lane L taking chunks L + 32 q, q ascending (one scale per chunk's dot
 // product); the sums of all (row, token) pairs reduced 16 at a time.
 template <int T>
-__device__ void cn_dot(const CnRows& w, int tid, const char* smem, float* cnp,
-                       unsigned long long* cnp64 = nullptr, unsigned tag = 0) {
+__device__ void cn_dot(const CnRows& w, int tid, const char* smem, float* cnp) {   // [pb7c-3A] the tagged cnp64/tag args are gone
     const int warp = tid >> 5, lane = tid & 31;
     if (4 * warp >= w.nrows) return;
     cp_wait0();   // the warp's own copies of its rows and scales
@@ -630,8 +632,7 @@ __device__ void cn_dot(const CnRows& w, int tid, const char* smem, float* cnp,
         if ((lane & 1) == 0 && m < 4 * T) {
             const int r = m / T, k = m - r * T;
             const size_t o = ((size_t) k * CN_HS + w.hs) * CN_ROWS + w.row0 + 4 * warp + r;
-            if (cnp64 != nullptr) st_tagged(cnp64 + o, s, tag);
-            else cnp[o] = s;
+            cnp[o] = s;   // [pb7c-3A] plain FP32 publish
         }
     }
 }
@@ -642,7 +643,7 @@ __device__ void cn_dot(const CnRows& w, int tid, const char* smem, float* cnp,
 // chains end as ((c0 + c1) + (c2 + c3)) times the row's scale (native_mmvq's int8-row chain).
 template <int T>
 __device__ void cn_dot_i8(const HcFusedArgs& a, const CnRows& w, int tid, const char* smem,
-                          unsigned long long* cnp, unsigned tag, const float* s_dw) {
+                          float* cnp, unsigned tag, const float* s_dw) {   // [pb7c-3A] plain FP32 publish (tag kept for the signature diff's size)
     constexpr int TH = (T + 1) / 2;
     const int warp = tid >> 5, lane = tid & 31, c = lane & 3, r = (lane >> 2) & 3, h = lane >> 4;
     if (4 * warp >= w.nrows) return;
@@ -677,43 +678,38 @@ __device__ void cn_dot_i8(const HcFusedArgs& a, const CnRows& w, int tid, const 
         const float s01 = __fadd_rn(acc[i], __shfl_xor_sync(0xffffffffu, acc[i], 1));   // c0 + c1 at c = 0, c2 + c3 at c = 2
         const float tot = __fadd_rn(s01, __shfl_xor_sync(0xffffffffu, s01, 2));
         const int k = 2 * i + h;
-        if (c == 0 && k < T) st_tagged(cnp + ((size_t) k * CN_HS + w.hs) * CN_ROWS + row, __fmul_rn(tot, dw), tag);
+        if (c == 0 && k < T) cnp[((size_t) k * CN_HS + w.hs) * CN_ROWS + row] = __fmul_rn(tot, dw);   // [pb7c-3A] plain store
     }
 }
 // An up item's lo (into lo_s, row stride ls) and rs (into rs_s) from the down items' tagged sums, each read until it
 // carries the read's tag; `out`: also the read's lo, rs and inject outputs.
 template <int T, bool DBG>
-__device__ void cn_lo(const HcFusedArgs& a, const unsigned long long* cnp, const unsigned long long* cns, unsigned tag,
+__device__ void cn_lo(const HcFusedArgs& a, const float* cnp, const float* cns, unsigned tag,   // [pb7c-3A] the completed FP32 arrays: the down counter's acquire wait ordered them (tag/dbg kept for the signature's diff size)
                       int tid, float* lo_s, int ls, float* rs_s, bool out, unsigned long long* dbg, int b) {
     constexpr int NI = (T * LR + THREADS - 1) / THREADS;
-    const unsigned long long none = (unsigned long long) tag << 32;   // a slot past the rows: already settled
-    unsigned long long w[NI * CN_HS];
+    const float none = 0.0f;   // [pb7c-3A] a slot past the rows: the counter says every real store landed
+    float w[NI * CN_HS];
 #pragma unroll
     for (int i = 0; i < NI; ++i) {
         const int idx = tid + THREADS * i, k = idx / LR, row = idx - k * LR;
 #pragma unroll
         for (int h = 0; h < CN_HS; ++h)
-            w[i * CN_HS + h] = idx < T * LR ? ld_tagged_raw(cnp + ((size_t) k * CN_HS + h) * CN_ROWS + row) : none;
+            w[i * CN_HS + h] = idx < T * LR ? __ldcg(cnp + ((size_t) k * CN_HS + h) * CN_ROWS + row) : none;   // [pb7c-3A]
     }
     if (tid < T * HC) {
         const int k = tid / HC, c = tid - k * HC;
-        unsigned long long q[2] = {ld_tagged_raw(cns + k * CN_HS + 2 * c), ld_tagged_raw(cns + k * CN_HS + 2 * c + 1)};
-        tagged_settle(q, tag, [&](int i) { return cns + k * CN_HS + 2 * c + i; });
-        const float s = __uint_as_float((unsigned) q[0]) + __uint_as_float((unsigned) q[1]);
+        const float s = __ldcg(cns + k * CN_HS + 2 * c) + __ldcg(cns + k * CN_HS + 2 * c + 1);   // [pb7c-3A] Sol r6 §2-D form
         rs_s[tid] = rsqrtf(s / (float) N + a.eps);
     }
-    tagged_settle(w, tag, [&](int m) {
-        const int i = m / CN_HS, h = m - i * CN_HS, idx = tid + THREADS * i, k = idx / LR, row = idx - k * LR;
-        return cnp + ((size_t) k * CN_HS + h) * CN_ROWS + row;
-    });
+    // [pb7c-3A] the down == CN_ND acquire wait (hc_fused_kernel order, Sol r6 §2-D) orders every
+    // claimed item's plain store: the 5b __ldcg values in w[] ARE the settled reads.
     // the w_inject rows' sums too, in every up item: once all have arrived (the barrier below), every down item has read
     // R, and the item may write R' in place
-    unsigned long long qi[2 * HC];
+    float qi[2 * HC];   // [pb7c-3A] plain FP32
     const int ik = tid / HC, ir = tid - ik * HC;
     if (tid < T * HC && a.q_inject != nullptr) {
 #pragma unroll
-        for (int m = 0; m < 2 * HC; ++m) qi[m] = ld_tagged_raw(cnp + ((size_t) ik * CN_HS + m) * CN_ROWS + LR + ir);
-        tagged_settle(qi, tag, [&](int m) { return cnp + ((size_t) ik * CN_HS + m) * CN_ROWS + LR + ir; });
+        for (int m = 0; m < 2 * HC; ++m) qi[m] = __ldcg(cnp + ((size_t) ik * CN_HS + m) * CN_ROWS + LR + ir);   // [pb7c-3A] ordered by down == CN_ND
     }
     stamp<DBG>(dbg, b, 11, tid);
     __syncthreads();
@@ -725,7 +721,7 @@ __device__ void cn_lo(const HcFusedArgs& a, const unsigned long long* cnp, const
         float v = 0.0f;
 #pragma unroll
         for (int c = 0; c < HC; ++c)
-            v = fmaf(rs_s[k * HC + c], __uint_as_float((unsigned) w[i * CN_HS + 2 * c]) + __uint_as_float((unsigned) w[i * CN_HS + 2 * c + 1]), v);
+            v = fmaf(rs_s[k * HC + c], w[i * CN_HS + 2 * c] + w[i * CN_HS + 2 * c + 1], v);
         const float x = v / (float) HC;
         const float l = x / (1.0f + __expf(-x));
         lo_s[k * ls + row] = l;
@@ -858,7 +854,7 @@ __device__ __forceinline__ void split_f16(float a, float b, uint32_t& hi, uint32
 // rs and inject), the slice from up_smem's chunk layout with warp w on slots 16 w .. 16 w + 15.
 template <int T, bool DBG>
 __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, unsigned long long* dbg, int b,
-                                const unsigned long long* cnp, const unsigned long long* cns, unsigned tag, bool out,
+                                const float* cnp, const float* cns, unsigned tag, bool out,   // [pb7c-3A] plain FP32 intermediates
                                 const float* s_udw) {
     static_assert(T <= 8, "one mma column per token");
     const int lane = tid & 31, warp = tid >> 5, nc = sl.nc, c0 = sl.c0, g = lane >> 2, t4 = lane & 3;
@@ -1080,7 +1076,7 @@ __device__ void hc_top10(const float* logits, int32_t* ids, float* weights, int 
         for (int i = 0; i < 16; ++i) w[i] = ld_tagged_raw(tg + lane + i * 32);
         tagged_settle(w, tag, [&](int i) { return tg + lane + i * 32; });
 #pragma unroll
-        for (int i = 0; i < 16; ++i) values[i] = __uint_as_float((unsigned) w[i]);
+        for (int i = 0; i < 16; ++i) values[i] = w[i];
     } else {
 #pragma unroll
         for (int i = 0; i < 16; ++i) values[i] = __ldcg(logits + lane + i * 32);
@@ -1237,14 +1233,25 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
             const CnRows w = cn_rows(a, d);
             if (w.q != nullptr) {
                 if (a.i8_down != nullptr && w.row0 < LR) {   // x and its q8_1 blocks (cn_x ends on a barrier)
-                    cn_x<T, 1>(a, w.hs, tid, smem, s_ssp, nullptr, d < CN_HS, {}, L.cns, tag);
+                    cn_x<T, 1>(a, w.hs, tid, smem, s_ssp, L.cns, d < CN_HS);   // [pb7c-3A] (part=s_ssp, cns=L.cns, ss); the trailing cns64/tag args are gone
                     stamp<DBG>(dbg, b, 2, tid);
                     cn_dot_i8<T>(a, w, tid, smem, L.cnp, tag, s_dw);
                 } else {
-                    cn_x<T>(a, w.hs, tid, smem, s_ssp, nullptr, d < CN_HS, {}, L.cns, tag);
+                    cn_x<T>(a, w.hs, tid, smem, s_ssp, L.cns, d < CN_HS);   // [pb7c-3A]
                     stamp<DBG>(dbg, b, 2, tid);
-                    cn_dot<T>(w, tid, smem, nullptr, L.cnp, tag);
+                    cn_dot<T>(w, tid, smem, L.cnp);   // [pb7c-3A] the nullptr was the cnp64 slot
                 }
+            }
+            // [pb7c-3A] Sol r6 §2-C: release-publish EVERY claimed down item -- OUTSIDE the
+            // w.q != nullptr block, so an injection item with no matrix still signals (else a
+            // no-inject read waits for a nonexistent item and never reaches CN_ND=72). NOT
+            // cta_signal's __syncthreads wrapper: cn_dot's warp-level '4*warp >= w.nrows'
+            // early-return leaves some warps never reaching a CTA barrier -> the signal
+            // deadlocks (the 18:55 run: 'timed out at layer 0; the GPU did not finish').
+            // Upstream hc_fused_prims.cuh:103 form: tid 0 fences, then red.release.
+            if (tid == 0) {
+                __threadfence();
+                asm volatile("red.release.gpu.global.add.u32 [%0], 1;" ::"l"(&sy->down.v) : "memory");
             }
             stamp<DBG>(dbg, b, 3, tid);
         } else if (item < it.rt) {
@@ -1259,6 +1266,22 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
             }
             hc_up_pre<T>(a, sl, tid, smem);
             if (tid == 0) qpeek = *reinterpret_cast<const volatile unsigned*>(&sy->q.v);
+            // [pb7c-3A] Sol r6 §2-D order: stage up weights (cn_issue/hc_up_copy above) ->
+            // hc_up_pre -> acquire wait down == CN_ND -> cn_lo (inside hc_up_main_mma8).
+            // cta_wait's own __syncthreads covers the CTA barrier after the wait.
+            if (tid == 0) {   // [pb7c-3a diag] the step-9 bound names the shortfall: abort = code(kWaitHcFused, observed, CN_ND, b)
+                const unsigned long long t0 = hc_now_ns();
+                unsigned obs = 0;
+                while ((obs = ld_acquire(&sy->down.v)) < (unsigned) CN_ND) {
+                    if (hc_now_ns() - t0 > 5000000000ull) {
+                        if (a.abort != nullptr && atomicCAS(a.abort, 0ull, wait_abort_code_of(
+                                kWaitHcFused, obs, (unsigned) CN_ND, (unsigned) b)) == 0ull) __threadfence_system();
+                        break;
+                    }
+                    __nanosleep(32);
+                }
+            }
+            __syncthreads();
             stamp<DBG>(dbg, b, 2, tid);
             hc_up_main_mma8<T, DBG>(a, sl, tid, smem, dbg, b, L.cnp, L.cns, tag, item == it.up,
                                     a.i8_up != nullptr ? s_udw : nullptr);
@@ -1345,7 +1368,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
     if (tid == 0) {
         __threadfence();
         if (atomicAdd(&sy->exit.v, 1u) == (unsigned) nb - 1) {
-            sy->epoch.v += 1u; sy->q.v = 0; sy->up.v = 0; sy->exit.v = 0;
+            sy->epoch.v += 1u; sy->q.v = 0; sy->down.v = 0; sy->up.v = 0; sy->exit.v = 0;   // [pb7c-3A] the down reset is mandatory for graph replay/slot reuse
             __threadfence();
         }
     }
@@ -1638,7 +1661,7 @@ struct DevInfo {
     int sms = 0;
     float* t10 = nullptr;                 // [NE] fixed logits for the top-10's dry run, then [sms][2 * KT] float scratch
     unsigned long long* lg = nullptr;     // [NSLOT][MAXT][NE] tagged router logits (zero: no tag)
-    unsigned long long* cn = nullptr;     // [NSLOT][MAXT * CN_HS * CN_ROWS + MAXT * CN_HS], tagged (HcLaunch::cnp)
+    float* cn = nullptr;                  // [pb7c-3A] [NSLOT][CN_SLOT] plain FP32 intermediates (HcLaunch::cnp/cns)
     char* wide = nullptr;                 // [kWideSlots][kWideSlotBytes]: the wide reads' scratch (WideArgs)
 };
 // a wide read's scratch for kHcMaxWindow tokens; consecutive reads take turns (a read on another stream beside one)
@@ -1670,8 +1693,8 @@ const DevInfo& dev_info() {
             d.sms = sms;
             d.ok = basalt::cuda_target::supports(major, minor) && optin >= SMEM + 1024 &&
                    cudaMalloc((void**) &d.t10, ((size_t) NE + (size_t) sms * 2 * KT) * 4) == cudaSuccess &&
-                   cudaMalloc((void**) &d.cn, (size_t) NSLOT * CN_SLOT * 8) == cudaSuccess &&
-                   cudaMemset(d.cn, 0, (size_t) NSLOT * CN_SLOT * 8) == cudaSuccess &&   // tag 0: no read's
+                   cudaMalloc((void**) &d.cn, (size_t) NSLOT * CN_SLOT * sizeof(float)) == cudaSuccess &&   // [pb7c-3A] CN_SLOT floats
+                   cudaMemset(d.cn, 0, (size_t) NSLOT * CN_SLOT * sizeof(float)) == cudaSuccess &&   // [pb7c-3A] zero-init: the counter, not tag 0, orders the reads
                    cudaMalloc((void**) &d.wide, (size_t) kWideSlots * kWideSlotBytes) == cudaSuccess &&
                    cudaMalloc((void**) &d.lg, (size_t) NSLOT * MAXT * NE * 8) == cudaSuccess &&
                    cudaMemset(d.lg, 0, (size_t) NSLOT * MAXT * NE * 8) == cudaSuccess;
