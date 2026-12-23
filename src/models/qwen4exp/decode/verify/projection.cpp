@@ -34,7 +34,12 @@ void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int 
     // window survives the __trap() AND tests whether native_mmvq alone (the common factor of every
     // no-fault garbage route) is the incoherence -- the split-K gdn_gating_proj port (dense_ops_parity
     // 'g max abs 3.73 rel 23.4') is the prime suspect for the 2048-wide shape.
-    if (n_in == 2048 && ((bit == 32 && n_out == 512) || (bit == 2 && n_out == 2048)) &&
+    // [pb7b-g] A/B probe: DROP bit 2 from the guard -- kA3b's GDN z (bit 2, n_out 2048) then reaches
+    // dense_tc(2, 2048) -> layout_of<2>::one_ok: 2*16*8*34 = 8704 <= 90 KiB -> DenseTcLayout::one ->
+    // dense_tc_one_kernel's #elif __trap() on sm_86. A crash PROVES dense_proj computes the GDN gate
+    // (the 'rel 11.1' gdn_gating_proj divergence is the salad source); surviving means the gate lives
+    // elsewhere (the ssm/gdn.cpp state path) and dense_ops is exonerated.
+    if (n_in == 2048 && (bit == 32 && n_out == 512) &&
         type != kernels::kNativeI8Row &&
         kernels::dense_tc_layout(type, n_in, n_out, w) == kernels::DenseTcLayout::one) {
         // [pb7b-p] 'y untouched' is NOT a defined state: cudaMalloc leaves y as raw VRAM, and EVERY 12-22
