@@ -30,6 +30,7 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/phase_sampler.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"   // [pb7c-mix] HcMixWitness
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
@@ -908,6 +909,9 @@ private:
                                                 // nodes record into EVERY eligible graph: a
                                                 // capture-time one-shot left the executed graph's
                                                 // copies out, so R/rs/lo/mixed were all-zero)
+    kernels::HcMixWitness* mix_witness_ = nullptr;   // [pb7c-mix] device witness block (~4.7 KB)
+    uint32_t* mix_ready_d_ = nullptr;                 // [pb7c-mix fix] executed-graph marker (memset 0
+                                                      // before cudaGraphLaunch, 1 after the read)
     int32_t* oracle_tok_dev_ = nullptr;       // [pb7c-o fix2] the device token id the recorded
                                                 // read processed (identity witness, Sol r10 §4)
     uint32_t* oracle_ready_d_ = nullptr;        // [pb7c-o fix B] device marker: memset 0 before

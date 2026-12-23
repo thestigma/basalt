@@ -24,6 +24,20 @@
 
 namespace basalt::kernels {
 
+// [pb7c-mix] Sol r11 §1: the two-column up-projection witness (output columns 0 and 1089,
+// index 0/1; ~4.7 KB device). Nullable pointer on HcFusedArgs -- the device code only tests it.
+struct HcMixWitness {
+    float lo[2][256];          // the CTA-local low-rank row after cn_lo (full vector: detect permutations)
+    float rs[2][4];            // per-stream RMS factor rsc at the epilogue
+    float px[2][4];            // u.px[idx] (R' * w_norm staged product)
+    float xn[2][4];            // px * rsc
+    float gate[2][4];          // acc[j] pre-sigmoid
+    float sigmoid[2][4];       // sigmoidf_(acc[j])
+    float gated[2][4];         // u.g[idx] = xn * sigmoid
+    float mixed[2];            // final mixed column value
+    int8_t staged_q[2][4][256];    // the up row's staged 8-bit codes (slot order: col/16*UPCM_CH + 16*slot + col%16)
+    uint16_t staged_s[2][4][8];    // the row's 8 f16 scale groups (u.sc[slot*SU8 + g])
+};
 struct HcFusedArgs {
     int T = 0;                          ///< tokens, 1..8; token t's rows at the fixed strides below
     int n_embd = 2560;                  ///< the width: Flash-Next's, or 2048 (hc_lr 256, no router)
@@ -54,6 +68,7 @@ struct HcFusedArgs {
     float* weights = nullptr;           ///< [T][10]
     /// mixed's q8_1 rows (36-byte blocks, [T][n_embd / 32]), or null: written by the router items, or without a
     /// router by the up slices
+    HcMixWitness* mix_witness = nullptr;   // [pb7c-mix] nullable: the layer-0 attention read only
     void* xq = nullptr;
     /// With a router: the shared expert's gate-input row (bf16 [n_embd], 16-byte aligned), or null.  The router items
     /// dot it with mixed as a router row (the MMVF's arithmetic) and write sigmoid of the dot per token to gate_sh, as

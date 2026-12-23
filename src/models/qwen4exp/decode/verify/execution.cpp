@@ -216,6 +216,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         return false;
     }
     if (oracle_ready_d_ != nullptr) cudaMemsetAsync(oracle_ready_d_, 0, sizeof(uint32_t), cs_);   // [pb7c-o fix B] the executed graph must re-publish 1
+    if (mix_ready_d_ != nullptr) cudaMemsetAsync(mix_ready_d_, 0, sizeof(uint32_t), cs_);          // [pb7c-mix fix] same pattern
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
     if (pb7_launch_trace()) {
         basalt::log::warn("basalt pb7", "launch T %d pos %lld ar %d in_place %d commit_pend %d lazy %d last_rec %s: graph %s",
@@ -615,6 +616,39 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // kernels at T=1) on the snapshotted R + original weight keys (its own hc8_view() lookup),
     // then native_quantize_q8_1 of both mixed vectors for the two Q8_1 comparisons (§7).
     // One-shot: the first post-capture window; the sync excludes concurrent scratch users.
+    // [pb7c-mix] the two-column witness readback (columns 0 and 1089): per-quantity rows for
+    // the four streams -- compare against the numpy chain on the registered HC8 copies.
+    if (mix_witness_ != nullptr && getenv("ADAMANT_PB7_MIX") != nullptr && last_pos0_ >= 0) {
+        static kernels::HcMixWitness mw_h;   // one dump per serve (the graph rewrites the device block every window)
+        static bool dumped = false;
+        // [pb7c-mix fix] value-based latch: the FIRST run_end may precede any graph EXECUTION
+        // (capture settle) -- a plain flag would dump the zero-init block and stay armed forever.
+        // Dump only once the block holds real data (a nonzero lo row or mixed column).
+        uint32_t mready = 0;
+        if (mix_ready_d_ != nullptr) cudaMemcpy(&mready, mix_ready_d_, sizeof mready, cudaMemcpyDeviceToHost);
+        if (!dumped && mready != 0 && cudaMemcpy(&mw_h, mix_witness_, sizeof mw_h, cudaMemcpyDeviceToHost) == cudaSuccess) {
+            dumped = true;
+            for (int w = 0; w < 2; ++w) {
+                const int col = w == 0 ? 0 : 1089;
+                basalt::log::info("pb7c-mix", "col %d rs=%.9g,%.9g,%.9g,%.9g px=%.9g,%.9g,%.9g,%.9g xn=%.9g,%.9g,%.9g,%.9g",
+                                  col, mw_h.rs[w][0], mw_h.rs[w][1], mw_h.rs[w][2], mw_h.rs[w][3],
+                                  mw_h.px[w][0], mw_h.px[w][1], mw_h.px[w][2], mw_h.px[w][3],
+                                  mw_h.xn[w][0], mw_h.xn[w][1], mw_h.xn[w][2], mw_h.xn[w][3]);
+                basalt::log::info("pb7c-mix", "col %d gate=%.9g,%.9g,%.9g,%.9g sigmoid=%.9g,%.9g,%.9g,%.9g gated=%.9g,%.9g,%.9g,%.9g mixed=%.9g",
+                                  col, mw_h.gate[w][0], mw_h.gate[w][1], mw_h.gate[w][2], mw_h.gate[w][3],
+                                  mw_h.sigmoid[w][0], mw_h.sigmoid[w][1], mw_h.sigmoid[w][2], mw_h.sigmoid[w][3],
+                                  mw_h.gated[w][0], mw_h.gated[w][1], mw_h.gated[w][2], mw_h.gated[w][3], mw_h.mixed[w]);
+                basalt::log::info("pb7c-mix", "col %d lo0..7=%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g lo[1089-in-row if w1]=%.6g",
+                                  col, mw_h.lo[w][0], mw_h.lo[w][1], mw_h.lo[w][2], mw_h.lo[w][3],
+                                  mw_h.lo[w][4], mw_h.lo[w][5], mw_h.lo[w][6], mw_h.lo[w][7], mw_h.lo[w][1089 % 256]);
+                for (int c = 0; c < 4; ++c) {
+                    int8_t q0 = mw_h.staged_q[w][c][0]; uint16_t s0 = mw_h.staged_s[w][c][0];
+                    basalt::log::info("pb7c-mix", "col %d stream %d staged q[0]=%d s[0]=0x%04x q[255]=%d",
+                                      col, c, (int) q0, s0, (int) mw_h.staged_q[w][c][255]);
+                }
+            }
+        }
+    }
     uint32_t orc_ready = 0;
     if (!oracle_reported_ && oracle_dev_ != nullptr && oracle_ready_d_ != nullptr &&
         cudaMemcpy(&orc_ready, oracle_ready_d_, sizeof orc_ready, cudaMemcpyDeviceToHost) == cudaSuccess && orc_ready != 0) {

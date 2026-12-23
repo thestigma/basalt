@@ -232,9 +232,13 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
             // at run_end the production buffers are reused by later layers. PDL is off under
             // --profile, so these follow the producer in ordinary stream order.
             static const bool orc = getenv("ADAMANT_PB7_ORACLE") != nullptr;
+            static const bool mix = getenv("ADAMANT_PB7_MIX") != nullptr;
             const bool orc_on = orc && v_.oracle_dev_ != nullptr && l == 0 && pass == 0 && n == 1 && !h.apply &&
                                 !v_.batch_rec_ &&
                                 h.i8_down == nullptr && h.i8_up == nullptr && !hc_fp8_mix_has(h.w_down);   // [pb7c-o fix A] no capture-time one-shot: the nodes record into every eligible graph
+            const bool mix_on = mix && v_.mix_witness_ != nullptr && l == 0 && pass == 0 && n == 1 && !h.apply && !v_.batch_rec_;
+            if (mix_on)
+                h.mix_witness = v_.mix_witness_;   // [pb7c-mix] the two-column up-projection witness
             if (orc_on) {
                 float* d = v_.oracle_dev_;   // layout: R 8192 | fused(rs4 lo256 inj4 mixed2048)=2312 | oracle 2312 | xq 3*2304B
                 // [pb7c-o fix2] Sol r10 §4 identity witness: the device token the recorded read
@@ -249,6 +253,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
                 v_.oracle_w_up_ = h.w_up; v_.oracle_w_inject_ = h.w_inject; v_.oracle_eps_ = h.eps;
             }
             hc_fused_read(h, cs);
+            if (mix_on) cudaMemsetAsync(v_.mix_ready_d_, 1, sizeof(uint32_t), cs);   // [pb7c-mix fix] executed-graph marker (the oracle's ready pattern)
             if (orc_on) {
                 float* d = v_.oracle_dev_;
                 cudaMemcpyAsync(d + 8192, h.rs, 4 * sizeof(float), cudaMemcpyDeviceToDevice, cs);

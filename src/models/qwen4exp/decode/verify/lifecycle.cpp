@@ -197,6 +197,8 @@ Verifier::~Verifier() {
     if (oracle_dev_) cudaFree(oracle_dev_);   // [pb7c-o] after the captured graphs are gone (destruction order: this runs in ~Verifier)
     if (oracle_ready_d_) cudaFree(oracle_ready_d_);
     if (oracle_tok_dev_) cudaFree(oracle_tok_dev_);
+    if (mix_witness_) cudaFree(mix_witness_);   // [pb7c-mix]
+    if (mix_ready_d_) cudaFree(mix_ready_d_);
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
     if (slot_off_d_) cudaFree(slot_off_d_);
@@ -518,6 +520,17 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             cudaMemset(oracle_ready_d_, 0, sizeof(uint32_t));
         } else {
             oracle_dev_ = nullptr;   // [pb7c-o] any failure disables the whole diagnostic
+            cudaGetLastError();
+        }
+        // [pb7c-mix fix] independent gate: an ADAMANT_PB7_MIX-only run must not be starved by
+        // the ORACLE block's cudaMalloc chain (mix_witness_ stayed nullptr => zero log lines).
+        if (getenv("ADAMANT_PB7_MIX") != nullptr &&
+            cudaMalloc((void**) &mix_witness_, sizeof(kernels::HcMixWitness)) == cudaSuccess &&
+            cudaMalloc((void**) &mix_ready_d_, sizeof(uint32_t)) == cudaSuccess) {
+            cudaMemset(mix_witness_, 0, sizeof(kernels::HcMixWitness));
+            cudaMemset(mix_ready_d_, 0, sizeof(uint32_t));
+        } else {
+            mix_witness_ = nullptr;
             cudaGetLastError();
         }
     }

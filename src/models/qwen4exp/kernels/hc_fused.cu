@@ -864,6 +864,28 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
     if (a.apply) hc_up_rout<T>(a, sl, tid, smem);   // every down item has read R (cn_lo saw all their sums)
     cp_wait0();   // the slice's 8-bit rows (every thread's copies; the syncthreads makes them CTA-visible)
     __syncthreads();
+    // [pb7c-mix] Sol r11 §3-A: capture the CTA-local lo row + the staged up-weight rows for the
+    // watched columns (0 and 1089) when this CTA's slice covers them (c0 <= d < c0+nc).
+    if (a.mix_witness != nullptr) {
+        const bool w0 = c0 <= 0 && 0 < c0 + nc, w1 = c0 <= 1089 && 1089 < c0 + nc;
+        if (w0 || w1) {
+            const int dd0 = 0 - c0, dd1 = 1089 - c0;
+            for (int i = tid; i < LR; i += THREADS) {
+                if (w0) a.mix_witness->lo[0][i] = u.lo[i];         // T=1: row 0 (LOS == LR)
+                if (w1) a.mix_witness->lo[1][i] = u.lo[i];
+            }
+            for (int c = 0; c < HC; ++c) {   // staged slot = c*UPCM_SL + dd: codes at (col/16)*UPCM_CH + 16*slot + col%16, scales at sc[slot*SU8 + g]
+                if (w0) { const int slot = c * UPCM_SL + dd0;
+                    for (int col = tid; col < LR; col += THREADS)
+                        a.mix_witness->staged_q[0][c][col] = reinterpret_cast<const int8_t*>(u.sc)[(col / 16) * UPCM_CH + 16 * slot + (col % 16)];
+                    if (tid < 8) for (int g2 = 0; g2 < 8; ++g2) a.mix_witness->staged_s[0][c][g2] = u.sc[slot * SU8 + g2]; }
+                if (w1) { const int slot = c * UPCM_SL + dd1;
+                    for (int col = tid; col < LR; col += THREADS)
+                        a.mix_witness->staged_q[1][c][col] = reinterpret_cast<const int8_t*>(u.sc)[(col / 16) * UPCM_CH + 16 * slot + (col % 16)];
+                    if (tid < 8) for (int g2 = 0; g2 < 8; ++g2) a.mix_witness->staged_s[1][c][g2] = u.sc[slot * SU8 + g2]; }
+            }
+        }
+    }
     float rsr[2][HC];
 #pragma unroll
     for (int j = 0; j < 2; ++j)
@@ -952,6 +974,20 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
         for (int cc = 1; cc < HC; ++cc) rsc = c == cc ? rsr[j & 1][cc] : rsc;
         const float x = u.px[idx] * rsc;
         u.g[idx] = x * sigmoidf_(acc[j]);
+        // [pb7c-mix] Sol r11 §3-B: the watched columns' exact operands (unique writer per
+        // (stream, column): warps 0/2/4/6 lane 0 (col 0) / lane 4 (col 1089), j=0, k=0).
+        if (a.mix_witness != nullptr && k == 0 && j == 0) {
+            const int column = c0 + dd;
+            const int w = column == 0 ? 0 : column == 1089 ? 1 : -1;
+            if (w >= 0) {
+                a.mix_witness->rs[w][c] = rsc;
+                a.mix_witness->px[w][c] = u.px[idx];
+                a.mix_witness->xn[w][c] = x;
+                a.mix_witness->gate[w][c] = acc[j];
+                a.mix_witness->sigmoid[w][c] = sigmoidf_(acc[j]);
+                a.mix_witness->gated[w][c] = u.g[idx];
+            }
+        }
     }
     __syncthreads();
     stamp<DBG>(dbg, b, 4, tid);
@@ -962,6 +998,8 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
 #pragma unroll
         for (int c = 0; c < HC; ++c) s += u.g[(k * HC + c) * nc + col];
         a.mixed[(size_t) k * N + c0 + col] = s / (float) HC;
+        if (a.mix_witness != nullptr && k == 0 && (c0 + col == 0 || c0 + col == 1089))   // [pb7c-mix] §3-C single writer
+            a.mix_witness->mixed[c0 + col == 0 ? 0 : 1] = s / (float) HC;
         if (q8i) hc_q8_1_store_native(s / (float) HC, static_cast<HcQ81*>(a.xq), k * (N / 32) + c0 / 32, tid & 31);
     }
     stamp<DBG>(dbg, b, 5, tid);
