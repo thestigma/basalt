@@ -241,7 +241,10 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
                 // really processed, copied immediately before the R_ snapshot (compared against
                 // last_tokens_[0] at replay -- eliminates 'which request owned this snapshot').
                 cudaMemcpyAsync(v_.oracle_tok_dev_, v_.tok_, sizeof(int32_t), cudaMemcpyDeviceToDevice, cs);
-                cudaMemcpyAsync(d, h.R, 8192 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                // [pb7c-o fix3] R-aliasing isolation: h.R == Rt(0) == v_.R_ + 0 for T=1; copy
+                // the OWNED base pointer directly -- if the snapshot becomes nonzero the graph
+                // node's h.R operand (not the buffer) was the stale operand.
+                cudaMemcpyAsync(d, v_.R_, 8192 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
                 v_.oracle_w_norm_ = h.w_norm; v_.oracle_w_down_ = h.w_down;
                 v_.oracle_w_up_ = h.w_up; v_.oracle_w_inject_ = h.w_inject; v_.oracle_eps_ = h.eps;
             }
