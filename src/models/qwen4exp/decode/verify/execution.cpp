@@ -697,6 +697,15 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                                   (int) last_tokens_[0], (long long) last_pos0_, orc_ready, (int) otok, (int) (otok == last_tokens_[0]), hr[0], sum, mx, std::sqrt(l2), fin,
                                   1.0 / std::sqrt(ssc[0] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[1] / 2048.0 + oracle_eps_),
                                   1.0 / std::sqrt(ssc[2] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[3] / 2048.0 + oracle_eps_));
+                // [pb7c-o diag5] offline: 1/sqrt(ss_total/8192 + 1e-6) == 298.583 (l2=0.2893)
+                // => the R snapshot is REAL (zero-R would print 1000); yet all four per-stream
+                // expected_rs are identical (298.583) -- log the ssc[] split to see whether the
+                // 4 streams' rows are degenerate/equal.
+                basalt::log::info("pb7c-o", "R ssc=%.6e,%.6e,%.6e,%.6g -> rs %.6g,%.6g,%.6g,%.6g (ss_total/8192=%.6g)",
+                                  ssc[0], ssc[1], ssc[2], ssc[3],
+                                  1.0 / std::sqrt(ssc[0] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[1] / 2048.0 + oracle_eps_),
+                                  1.0 / std::sqrt(ssc[2] / 2048.0 + oracle_eps_), 1.0 / std::sqrt(ssc[3] / 2048.0 + oracle_eps_),
+                                  (ssc[0] + ssc[1] + ssc[2] + ssc[3]) / 8192.0);
                 basalt::log::info("pb7c-o", "raw fused rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g | oracle rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g mixed0..3=%.6g,%.6g,%.6g,%.6g",
                                   fr[0], fr[1], fr[2], fr[3], fr[4], fr[5], fr[6], fr[7], fr[260], fr[261], fr[262], fr[263],
                                   ors[0], ors[1], ors[2], ors[3], ors[4], ors[5], ors[6], ors[7], ors[260], ors[261], ors[262], ors[263],
