@@ -4,6 +4,7 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"   // [pb7c-o] hc_fp8_mix_has (basalt:: scope)
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
@@ -225,7 +226,30 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
                     h.pf_bytes[3] = (size_t) head_pf_mb << 20;
                 }
             }
+            // [pb7c-o] Sol r7 §4: the oracle replay's input snapshot -- the FIRST layer-0
+            // pass-0 T=1 read in the HC8 form (i8 copies null, no FP8 mix; apply=false =>
+            // R_out/bo_prev/inj_prev stay null on the reference). The copies MUST be here:
+            // at run_end the production buffers are reused by later layers. PDL is off under
+            // --profile, so these follow the producer in ordinary stream order.
+            static const bool orc = getenv("ADAMANT_PB7_ORACLE") != nullptr;
+            const bool orc_on = orc && l == 0 && pass == 0 && n == 1 && !v_.oracle_captured_ &&
+                                h.i8_down == nullptr && h.i8_up == nullptr && !hc_fp8_mix_has(h.w_down);
+            if (orc_on) {
+                float* d = v_.oracle_dev_;   // layout: R 8192 | fused(rs4 lo256 inj4 mixed2048)=2312 | oracle 2312 | xq 3*2304B
+                cudaMemcpyAsync(d, h.R, 8192 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                v_.oracle_w_norm_ = h.w_norm; v_.oracle_w_down_ = h.w_down;
+                v_.oracle_w_up_ = h.w_up; v_.oracle_w_inject_ = h.w_inject; v_.oracle_eps_ = h.eps;
+            }
             hc_fused_read(h, cs);
+            if (orc_on) {
+                float* d = v_.oracle_dev_;
+                cudaMemcpyAsync(d + 8192, h.rs, 4 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                cudaMemcpyAsync(d + 8196, h.lo, 256 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                cudaMemcpyAsync(d + 8452, h.inject_out, 4 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                cudaMemcpyAsync(d + 8456, h.mixed, 2048 * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                cudaMemcpyAsync(d + (8192 + 2 * 2312) * sizeof(float), h.xq, 2304, cudaMemcpyDeviceToDevice, cs);   // fused inline Q8_1
+                v_.oracle_captured_ = true;
+            }
         } else {
             gr_read_group(0, pending, v_.inj2_, v_.inj_);
         }

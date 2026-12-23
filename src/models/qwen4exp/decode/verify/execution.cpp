@@ -11,6 +11,10 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"   // [pb7c-o] hc8_gr_read_multi
+#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"   // [pb7c-o] hc_fp8_mix_has
+#include "basalt/kernels/wait_abort.hpp"   // [pb7c-o] wait_abort_device_word/wait_abort_code
+#include "basalt/kernels/native_mmvq.hpp"   // [pb7c-o] native_quantize_q8_1
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -605,6 +609,66 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     progress_at("verify window: waiting for the expert copies", (int64_t) T);
     gm.mark(0);
     if (prof_on_) collect_profile();   // the window's GPU stage stamps
+    // [pb7c-o] Sol r7 §5-7: the independent HC8 oracle replay for the captured layer-0 read --
+    // hc8_gr_read_multi (own g_scratch[device], independent of g_hc_sync/g_slot; two plain
+    // kernels at T=1) on the snapshotted R + original weight keys (its own hc8_view() lookup),
+    // then native_quantize_q8_1 of both mixed vectors for the two Q8_1 comparisons (§7).
+    // One-shot: the first post-capture window; the sync excludes concurrent scratch users.
+    if (oracle_captured_ && oracle_dev_ != nullptr) {
+        oracle_captured_ = false;   // one replay per serve
+        float* d = oracle_dev_;
+        float* f_rs = d + 8192;             // fused: rs4 lo256 inj4 mixed2048 (captured in record_layer)
+        float* o_rs = f_rs + 2312;          // oracle outputs (same layout)
+        unsigned char* qx = reinterpret_cast<unsigned char*>(d + (8192 + 2 * 2312));   // [0] fused xq, [1] oracle xq, [2] requant fused
+        FusedGrArgs ref{};
+        ref.R = d; ref.apply = false;
+        ref.w_norm = oracle_w_norm_; ref.w_down = oracle_w_down_;
+        ref.w_up = oracle_w_up_; ref.w_inject = oracle_w_inject_; ref.eps = oracle_eps_;
+        ref.rs = o_rs; ref.lo = o_rs + 4; ref.inject_out = o_rs + 260; ref.mixed = o_rs + 264;
+        const bool ok = hc8_gr_read_multi(&ref, 1, 2048, 4, cs_);
+        native_quantize_q8_1(o_rs + 264, qx + 2304, 2048, 1, cs_);        // oracle mixed -> Q8_1
+        native_quantize_q8_1(f_rs + 264, qx + 2 * 2304, 2048, 1, cs_);    // fused mixed -> Q8_1 (requant)
+        const cudaError_t se = cudaStreamSynchronize(cs_);
+        const unsigned long long aw = wait_abort_code();
+        float fr[4 + 256 + 4 + 2048], ors[4 + 256 + 4 + 2048];
+        const bool rd = ok && se == cudaSuccess && aw == 0 &&
+            cudaMemcpy(fr, f_rs, sizeof fr, cudaMemcpyDeviceToHost) == cudaSuccess &&
+            cudaMemcpy(ors, o_rs, sizeof ors, cudaMemcpyDeviceToHost) == cudaSuccess;
+        if (!ok) basalt::log::error("pb7c-o", "hc8_gr_read_multi REFUSED (registry miss or geometry) -- comparison invalid");
+        else if (!rd) basalt::log::error("pb7c-o", "replay sync=%d abort=%llu -- comparison invalid", (int) se, aw);
+        else {
+            unsigned char fx[2304], ox[2304], rx[2304];
+            cudaMemcpy(fx, qx, sizeof fx, cudaMemcpyDeviceToHost);
+            cudaMemcpy(ox, qx + 2304, sizeof ox, cudaMemcpyDeviceToHost);
+            cudaMemcpy(rx, qx + 2 * 2304, sizeof rx, cudaMemcpyDeviceToHost);
+            auto stat = [&](const char* nm, const float* a, const float* b, int n) {
+                double mx = 0.0, l2a = 0.0, l2b = 0.0, dot = 0.0; int mi = -1; int fa = 0, fb = 0;
+                for (int i = 0; i < n; ++i) {
+                    if (std::isfinite(a[i])) ++fa; if (std::isfinite(b[i])) ++fb;
+                    l2a += (double) a[i] * a[i]; l2b += (double) b[i] * b[i]; dot += (double) a[i] * b[i];
+                    const double e = std::fabs((double) a[i] - b[i]);
+                    if (e > mx) { mx = e; mi = i; }
+                }
+                const double l2 = std::sqrt(l2a * l2b);
+                basalt::log::info("pb7c-o", "%s n=%d fin=%d/%d max=%.6g@%d (%.6g vs %.6g) relL2=%.4g cos=%.6g",
+                                  nm, n, fa, fb, mx, mi, a[mi], b[mi], l2 > 0 ? mx / l2 : 0.0,
+                                  l2 > 0 ? dot / l2 : 0.0);
+                return mi;
+            };
+            basalt::log::info("pb7c-o", "raw fused rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g | oracle rs=%.6g,%.6g,%.6g,%.6g lo0..3=%.6g,%.6g,%.6g,%.6g inj=%.6g,%.6g,%.6g,%.6g mixed0..3=%.6g,%.6g,%.6g,%.6g",
+                              fr[0], fr[1], fr[2], fr[3], fr[4], fr[5], fr[6], fr[7], fr[260], fr[261], fr[262], fr[263],
+                              ors[0], ors[1], ors[2], ors[3], ors[4], ors[5], ors[6], ors[7], ors[260], ors[261], ors[262], ors[263],
+                              ors[264], ors[265], ors[266], ors[267]);
+            stat("rs", fr, ors, 4);
+            stat("lo", fr + 4, ors + 4, 256);
+            stat("inject", fr + 260, ors + 260, 4);
+            stat("mixed", fr + 264, ors + 264, 2048);
+            int dq1 = 0, dq2 = 0, m1 = -1, m2 = -1;
+            for (int i = 0; i < 2304; ++i) { if (fx[i] != rx[i]) { ++dq1; if (m1 < 0) m1 = i; } if (rx[i] != ox[i]) { ++dq2; if (m2 < 0) m2 = i; } }
+            basalt::log::info("pb7c-o", "q8_1 inline-vs-requant-fused %d/2304 B first@%d | requant-fused-vs-oracle %d/2304 B first@%d | token=%d pos=%lld",
+                              dq1, m1, dq2, m2, (int) last_tokens_[0], (long long) last_pos0_);
+        }
+    }
     gm.mark(1);
     // ---- a sampled or penalized request: the head's sampling again, host-side so its parameters are this call's
     // own (a captured kernel would replay the same draws forever).  Row t's draw is Philox(seed, pos0 + t): tied to

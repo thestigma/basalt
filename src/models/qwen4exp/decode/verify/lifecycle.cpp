@@ -194,6 +194,7 @@ Verifier::~Verifier() {
     if (ev_opt_) { cudaEventDestroy(ev_opt_); ev_opt_ = nullptr; }
     if (fence_ev_) { cudaEventDestroy(fence_ev_); fence_ev_ = nullptr; }
     if (prof_) cudaFree(prof_);
+    if (oracle_dev_) cudaFree(oracle_dev_);   // [pb7c-o] after the captured graphs are gone (destruction order: this runs in ~Verifier)
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
     if (slot_off_d_) cudaFree(slot_off_d_);
@@ -503,6 +504,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         // [pb7c-t] the trace scratch: 17 tag slots x (head, sum), read back after the window sync
         if (prof_ != nullptr && cudaMalloc((void**) &tok_scr_, 17 * 2 * sizeof(float)) != cudaSuccess) {
             tok_scr_ = nullptr;
+            cudaGetLastError();
+        }
+        // [pb7c-o] the oracle storage: R 8192 + (fused|oracle) x (rs 4 + lo 256 + inj 4 +
+        // mixed 2048) 2*2312 floats + 3 * 2304 B Q8_1 (fused xq, oracle xq, requant fused)
+        if (getenv("ADAMANT_PB7_ORACLE") != nullptr &&
+            cudaMalloc((void**) &oracle_dev_, (8192 + 2 * 2312) * sizeof(float) + 3 * 2304) != cudaSuccess) {
+            oracle_dev_ = nullptr;
             cudaGetLastError();
         }
     }

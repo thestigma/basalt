@@ -894,6 +894,19 @@ private:
     // [pb7c-t] matched-token trace scratch: device float[17*2] (head|sum per tag slot 0/1/2/5/6/7/16),
     // one cudaMalloc, read back per tag after the window sync (ADAMANT_PB7_TOK)
     float* tok_scr_ = nullptr;
+    // [pb7c-o] Sol round-7 §3: the independent HC8 oracle replay's storage (ADAMANT_PB7_ORACLE).
+    // Device: input R snapshot 8192 f32; fused+oracle rs/lo/inject/mixed 2*2312 f32; fused xq,
+    // oracle xq, requantized-fused xq 3*2304 B (one cudaMalloc, 58,176 B total). Host: the
+    // weight keys + eps + one-shot + the fused snapshots read back at run_end.
+    float* oracle_dev_ = nullptr;             // [8192 + 2*2312] floats, then 3*2304 B of Q8_1
+    const float* oracle_w_norm_ = nullptr;    // original weight-table keys (registry contract,
+    const uint16_t* oracle_w_down_ = nullptr; //  §5: hc8_view() looks these up itself -- never
+    const uint16_t* oracle_w_up_ = nullptr;   //  pass raw scale pointers)
+    const uint16_t* oracle_w_inject_ = nullptr;
+    float oracle_eps_ = 0.f;
+    bool oracle_captured_ = false;            // one-shot: the first l==0/pass==0/n==1 HC8 read
+    float oracle_fused_rs_[4] = {}, oracle_fused_lo_[256] = {};
+    float oracle_fused_inj_[4] = {}, oracle_fused_mixed_[2048] = {};
     int32_t *ids_ = nullptr, *hit_slot_ = nullptr, *hit_dst_ = nullptr, *hit_count_ = nullptr;
     int32_t* plan_ = nullptr;                                     // device copy of the plan block
     uint8_t* staging_ = nullptr;                                  // VRAM slots for the PCIe share of the misses
