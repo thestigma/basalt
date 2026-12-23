@@ -96,6 +96,7 @@ bool Verifier::WindowRecorder::inputs() {
     } else if (const NativeEmbed* ne = native_embed()) {   // the GGUF-form table
         ne->gather_dev(v_.tok_, T, v_.emb_, cs);
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);
+        tok(0, v_.R_, (int64_t) T * HC * N);   // [pb7c-t] stage 0: the embedding broadcast rows
     } else {
         const WeightRef* w = wt.find("token_embd.weight");
         if (w == nullptr || w->codebook_iq4nl || (w->code_bits != 2 && w->code_bits != 4 && w->code_bits != 8)) {

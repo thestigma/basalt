@@ -193,6 +193,7 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
     dense_proj(1, wqkv->native_type, wqkv->native_data, v_.xq_, qkv, (int) N, (int) C, n, cs);
     if (has_gdn_l) loop_lora_add(xm, (int) N, qkv, (int) C, pass, l, LoopTarget::kGdnQkv, n, cs);
     stamp(l, 2);
+    if (l == 0) tok(2, qkv, (int64_t) n * C);   // [pb7c-t] stage 2: the QKV projection rows
     if (gdnf) {
         DecRecArgs ra;
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
@@ -213,9 +214,11 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
         } else {
             dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
+            if (l == 0) tok(5, v_.z_, (int64_t) n * ZV);   // [pb7c-t] stage 5: the gate rows
             ra.o = v_.y_;   // the one-launch body's raw-y writer: a null a.o silently skips the epilogue (the goal-2 bug class -- dec_gdn_rec now refuses it)
             dec_gdn_rec(ra, n, cs);
             stamp(l, 6);
+            if (l == 0) { tok(6, v_.y_, (int64_t) n * N); tok(7, (const float*) v_.xq_, (int64_t) n * (N / 32) * 34); }   // [pb7c-t] stage 6: raw y + the Q8_1 rows out_proj reads
             out_proj();
         }
         goto gdn_done;

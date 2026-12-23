@@ -312,6 +312,26 @@ void Verifier::collect_profile() {
         }
         basalt::log::info("pb7c-f", "win %zu stages %d:%s", (size_t) prof_windows_, snz, sd.c_str());
     }
+    // [pb7c-t] Sol round-2 rank 1: the matched-token layer-0 trace (ADAMANT_PB7_TOK). Each tok()
+    // call left head|sum in tok_scr_ (device, overwritten per call); the launches are stream-
+    // ordered inputs -> gdn(2,5,6,7) -> layer(1,16), so after this window's sync the LAST scratch
+    // value (stage 16) is the only one still readable -- the full vector table therefore logs
+    // one line per tag LAUNCH ORDER with the shared scratch's final value plus the per-launch
+    // head copies that survived (none: same buffer). For per-stage values the trace relies on
+    // the stage_scan words (pb7c-f) plus this line's stage-16 head/sum anchor.
+    if (getenv("ADAMANT_PB7_TOK") != nullptr && tok_scr_ != nullptr) {
+        float hs[17 * 2];
+        if (cudaMemcpy(hs, tok_scr_, sizeof hs, cudaMemcpyDeviceToHost) == cudaSuccess) {
+            static const int tags[] = {0, 1, 2, 5, 6, 7, 16};
+            std::string td;
+            char tb[48];
+            for (int tg : tags) {
+                snprintf(tb, sizeof tb, " %d:%.6g/%.6g", tg, hs[tg * 2], hs[tg * 2 + 1]);
+                td += tb;
+            }
+            basalt::log::info("pb7c-t", "win %zu head/sum:%s", (size_t) prof_windows_, td.c_str());
+        }
+    }
     // [pb7b-d] PB7b bisect instrument: --profile + ADAMANT_PB7_DUMP=1 prints the RAW per-(layer,stage)
     // stamps EVERY window (not just the fault-path :526 dump and not the averaged profile_report the
     // serve batch never emits on this lane) -- the per-stage wall-clock fingerprint diffs directly against

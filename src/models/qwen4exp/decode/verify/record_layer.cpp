@@ -231,6 +231,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
         }
     }
     stamp(l, 1);
+    if (l == 0) tok(1, v_.mixed_, (int64_t) n * N);   // [pb7c-t] stage 1: the attention/GDN HC read's mixed rows
     // the block drafter's taps of layer l - 1: layer l's block input (the hc read's mixed rows), what the drafter was
     // trained on. Under a loaded loop only the pass-0 visit holds the pass-chain's rows for that layer - a
     // re-visit of the core's first layer would overwrite the tap of layer core_start - 1 with pass-1 rows.
@@ -315,6 +316,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     // [pb7c-f] the layer's attention/GDN output as the FFN read sees it: the residual branch's
     // output rows (bo_) and the mixer's mixed rows, at the CPU reference's stage boundary.
     stage(l, 16, v_.bo_, (int64_t) n * N);
+    if (l == 0) tok(16, v_.bo_, (int64_t) n * N);   // [pb7c-t] stage 16: layer-0 out-projection rows
     bool routed = false;   // the fused read ran the router too
     // the step-9: the guard must test the stream it RECORDS on (:239 picks sh_hi_ when non-null) --
     // checking sh_cs_ while recording on sh_hi_ lets a null sh_hi_ (degenerate init) record nowhere

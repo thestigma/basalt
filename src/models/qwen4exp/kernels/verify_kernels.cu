@@ -545,4 +545,29 @@ void stage_scan(const float* x, int64_t n, int slot, unsigned long long* out, vo
     stage_scan_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>((const float4*) x, n4, slot, out);
 }
 
+namespace {
+// [pb7c-t] matched-token trace: the float4 sum of n floats into out[0] (single block; n a
+// multiple of 4). Diagnostics-only, under ADAMANT_PB7_TOK.
+__global__ void vec_sum_kernel(const float4* __restrict__ x, long long n4, float* __restrict__ out) {
+    float s = 0.f;
+    for (long long i = threadIdx.x; i < n4; i += blockDim.x) {
+        const float4 v = x[i];
+        s += v.x + v.y + v.z + v.w;
+    }
+    const int lane = threadIdx.x & 31;
+    for (int o = 16; o; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
+    __shared__ float sw[32];
+    if (lane == 0) sw[threadIdx.x >> 5] = s;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float ss = 0.f;
+        for (int j = 0; j < (int) (blockDim.x >> 5); ++j) ss += sw[j];
+        out[0] = ss;
+    }
+}
+}  // namespace
+void vec_sum(const float* x, int64_t n, float* out, void* stream) {
+    vec_sum_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>((const float4*) x, (long long) n / 4, out);
+}
+
 }  // namespace basalt::kernels

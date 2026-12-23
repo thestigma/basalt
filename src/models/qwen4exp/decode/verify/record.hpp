@@ -41,6 +41,16 @@ struct Verifier::WindowRecorder {
         if (!on || v_.prof_ == nullptr) return;
         kernels::stage_scan(x, n, (int) (kProfPer * (int64_t) g.n_layers + 8 + l * 32 + s), v_.prof_, cs);
     }
+    // [pb7c-t] Sol round-2 rank 1: the matched-token layer-0 trace -- head element + float4 sum of
+    // x (n floats) into tok_scr_ (prof_'s third region), logged by profile.cpp after the window
+    // sync (ADAMANT_PB7_TOK; xq_'s uint8 rows pass through the float cast as raw bits).
+    void tok(int tag, const float* x, int64_t n) {
+        static const bool on = getenv("ADAMANT_PB7_TOK") != nullptr;
+        if (!on || v_.tok_scr_ == nullptr) return;
+        float* slot = v_.tok_scr_ + (size_t) tag * 2;
+        cudaMemcpyAsync(slot, x, sizeof(float), cudaMemcpyDeviceToDevice, cs);   // [0] = head
+        kernels::vec_sum(x, n, slot + 1, cs);                                    // [1] = sum
+    }
     bool lazy_layer(int64_t l) const { return lazy && l < v_.le_ && gdn_idx[(size_t) l] > gdn_first; }
 
     Verifier& v_;

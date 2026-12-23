@@ -500,6 +500,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             } else { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
         } else if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
         else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
+        // [pb7c-t] the trace scratch: 17 tag slots x (head, sum), read back after the window sync
+        if (prof_ != nullptr && cudaMalloc((void**) &tok_scr_, 17 * 2 * sizeof(float)) != cudaSuccess) {
+            tok_scr_ = nullptr;
+            cudaGetLastError();
+        }
     }
     carve((uint8_t*) arena_, g, ss.k, max_t);
     if (v8_descs_ != nullptr) {

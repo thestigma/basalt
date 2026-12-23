@@ -891,6 +891,9 @@ private:
     float* tail_snap_ = nullptr;                              // per QSA layer
     int32_t* sel_ = nullptr;
     float *logits_ = nullptr, *w_ = nullptr, *shared_ = nullptr, *parts_ = nullptr, *hit_out_ = nullptr;
+    // [pb7c-t] matched-token trace scratch: device float[17*2] (head|sum per tag slot 0/1/2/5/6/7/16),
+    // one cudaMalloc, read back per tag after the window sync (ADAMANT_PB7_TOK)
+    float* tok_scr_ = nullptr;
     int32_t *ids_ = nullptr, *hit_slot_ = nullptr, *hit_dst_ = nullptr, *hit_count_ = nullptr;
     int32_t* plan_ = nullptr;                                     // device copy of the plan block
     uint8_t* staging_ = nullptr;                                  // VRAM slots for the PCIe share of the misses
