@@ -301,7 +301,9 @@ void Verifier::collect_profile() {
             for (int s = 0; s < 32; ++s) {
                 const unsigned long long w = prof_h_[base + (size_t) l * 32 + s];
                 if (w == 0) continue;
-                const float mx = __int_as_float((unsigned int) (w >> 32));
+                const unsigned int mb = (unsigned int) (w >> 32);
+                float mx;
+                memcpy(&mx, &mb, sizeof mx);   // host bitcast (__int_as_float is device-only)
                 const int q = (int) (w & 0xFFFFFFFFull);
                 snprintf(sb, sizeof sb, " %lld.%d=%.4g/%.3f", (long long) l, s, (double) q / 1073741824.0, mx);
                 sd += sb;
