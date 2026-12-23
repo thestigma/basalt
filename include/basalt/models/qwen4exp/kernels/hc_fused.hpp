@@ -37,6 +37,12 @@ struct HcMixWitness {
     float mixed[2];            // final mixed column value
     int8_t staged_q[2][4][256];    // the up row's staged 8-bit codes (slot order: col/16*UPCM_CH + 16*slot + col%16)
     uint16_t staged_s[2][4][8];    // the row's 8 f16 scale groups (u.sc[slot*SU8 + g])
+    // [pb7c-mix2] Sol r13 §3: the actual MMA operand boundary -- ldmatrix fragments (q[4] per
+    // scale group s), the int8->f16 activation-fragment words per mma pass, and the
+    // accumulator progression (s == NG8-1 is the final gate). NG8 = LR/G8 = 8.
+    uint32_t q_frag[2][4][8][4];    // q[4] as ldmatrix returned it (watched col, stream, group s)
+    uint32_t af_u[2][4][2][4];      // af[4] per h pass (i8x2_h2 of q[2h], q[2h+1])
+    float acc_prog[2][4][8][4];     // acc[0..3] after group s (the s==7 row == gate)
 };
 struct HcFusedArgs {
     int T = 0;                          ///< tokens, 1..8; token t's rows at the fixed strides below

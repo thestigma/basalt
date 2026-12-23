@@ -652,6 +652,18 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                     int8_t q0 = mw_h.staged_q[w][c][0]; uint16_t s0 = mw_h.staged_s[w][c][0];
                     basalt::log::info("pb7c-mix", "col %d stream %d staged q[0]=%d s[0]=0x%04x q[255]=%d",
                                       col, c, (int) q0, s0, (int) mw_h.staged_q[w][c][255]);
+                    // [pb7c-mix2] Sol r13 §3: the ldmatrix fragment words, the af activation
+                    // words (h=0 pass) and the accumulator progression per scale group.
+                    basalt::log::info("pb7c-mix", "col %d s%d qf[0]=%u,%u,%u,%u qf[7]=%u,%u,%u,%u af=%u,%u,%u,%u",
+                                      col, c,
+                                      mw_h.q_frag[w][c][0][0], mw_h.q_frag[w][c][0][1], mw_h.q_frag[w][c][0][2], mw_h.q_frag[w][c][0][3],
+                                      mw_h.q_frag[w][c][7][0], mw_h.q_frag[w][c][7][1], mw_h.q_frag[w][c][7][2], mw_h.q_frag[w][c][7][3],
+                                      mw_h.af_u[w][c][0][0], mw_h.af_u[w][c][0][1], mw_h.af_u[w][c][0][2], mw_h.af_u[w][c][0][3]);
+                    basalt::log::info("pb7c-mix", "col %d s%d acc g0=%.6g,%.6g,%.6g,%.6g g4=%.6g,%.6g,%.6g,%.6g g7=%.6g,%.6g,%.6g,%.6g",
+                                      col, c,
+                                      mw_h.acc_prog[w][c][0][0], mw_h.acc_prog[w][c][0][1], mw_h.acc_prog[w][c][0][2], mw_h.acc_prog[w][c][0][3],
+                                      mw_h.acc_prog[w][c][4][0], mw_h.acc_prog[w][c][4][1], mw_h.acc_prog[w][c][4][2], mw_h.acc_prog[w][c][4][3],
+                                      mw_h.acc_prog[w][c][7][0], mw_h.acc_prog[w][c][7][1], mw_h.acc_prog[w][c][7][2], mw_h.acc_prog[w][c][7][3]);
                 }
             }
         }

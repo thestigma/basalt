@@ -946,6 +946,15 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
         uint32_t q[4];
         asm("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
             : "=r"(q[0]), "=r"(q[1]), "=r"(q[2]), "=r"(q[3]) : "r"(addr + s * ks));
+        // [pb7c-mix2] Sol r13 §3: the ldmatrix fragment for the watched columns' owning lanes
+        // (warp 0/2/4/6, g==0, t4==0 -- the r12 §3 table's unique writers).
+        // r12 §3 ownership: (col 0: warps 0/2/4/6 lane 0; col 1089: same warps lane 4), h=0 j=0.
+        // stream c = (16*warp + g) / UPCM_SL at h=0; dd = slot % UPCM_SL -> column = c0 + dd.
+        const int h0slot = 16 * warp + g;
+        const int h0col = c0 + h0slot - (h0slot / UPCM_SL) * UPCM_SL;
+        const int wcol = h0col == 0 ? 0 : h0col == 1089 ? 1 : -1;
+        const bool wown = a.mix_witness != nullptr && t4 == 0 && wcol >= 0;   // c = h0slot/UPCM_SL in 0..3
+        if (wown) for (int j2 = 0; j2 < 4; ++j2) a.mix_witness->q_frag[wcol][h0slot / UPCM_SL][s][j2] = q[j2];
         float gh[4] = {0.f, 0.f, 0.f, 0.f}, gl[4] = {0.f, 0.f, 0.f, 0.f};   // the group's hi and lo chains
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
@@ -956,6 +965,7 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
             uint32_t h0, l0, h1, l1;
             split_f16(x.x, x.y, h0, l0);
             split_f16(x.z, x.w, h1, l1);
+            if (wown) for (int j2 = 0; j2 < 4; ++j2) a.mix_witness->af_u[wcol][h0slot / UPCM_SL][h][j2] = af[j2];   // [pb7c-mix2]
             mma_f16(gh, af, h0, h1);
             mma_f16(gl, af, l0, l1);
         }
@@ -964,6 +974,7 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
         acc[1] = fmaf(s0, gh[1] + gl[1], acc[1]);
         acc[2] = fmaf(s1, gh[2] + gl[2], acc[2]);
         acc[3] = fmaf(s1, gh[3] + gl[3], acc[3]);
+        if (wown) for (int j2 = 0; j2 < 4; ++j2) a.mix_witness->acc_prog[wcol][h0slot / UPCM_SL][s][j2] = acc[j2];   // [pb7c-mix2] s==NG8-1 == gate
     }
     }
 #pragma unroll
