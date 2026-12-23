@@ -44,6 +44,30 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
     float* gate = v_.gate_L_ + (size_t) gi * MT * HV;
     float* beta = v_.beta_L_ + (size_t) gi * MT * HV;
     PdlScope ps(pdl);   // the layer's GDN kernels, after the hc read
+    auto rec = [&](const DecRecArgs& ra_in) {
+        if (v_.batch_rec_) {
+            dec_gdn_rec_seg(ra_in, v_.segb_, (size_t) gi * gdn_floats, n, std::min(n, kVerifySegMaxT), cs);
+#if BASALT_CUDA_CC < 90
+            // RB1: the segmented SPLIT kernel writes raw o (v_.y_), not the Q8_1 yq (v_.xq_) --
+            // without this norm launch the batch branch returns with xq_ stale and out_proj()
+            // projects the previous layer's q8_1 (the goal-2 epilogue-skip class on the graph-
+            // capture route: stress S8 garbled BOTH slots from token 0). The non-batch pair
+            // below always norms; sm_90+ SegK fuses it. Guard mirrors gdn_window.cu:1033.
+            kernels::dec_gdn_rec_norm(ra_in, n, cs);
+#endif
+            return;
+        }
+        // The sm_86 one-launch rec_kernel IS the split body: with a null a.o its
+        // `if (a.o)` guard skips every raw-y write and `if constexpr (!SPLIT)` skips
+        // the norm/q8_1 epilogue, leaving v_.xq_ = the stale q8_1 of mixed_ for
+        // out_proj (the goal-2 coherence bug: cross-tree cos +0.02, ratio 6.85).
+        // The two-launch pair is the only correct route on this branch -- no flag.
+        DecRecArgs ra = ra_in;
+        if (!ra.o) ra.o = v_.y_;                       // SPLIT writes a.o unconditionally when non-null
+        { PdlScope pr(pdl);        kernels::dec_gdn_rec_split(ra, n, cs); }
+        { PdlScope pn(pdl, true);  kernels::dec_gdn_rec_norm(ra, n, cs); }   // PLAIN: reads every rank's a.o
+    };
+
     if (gs_split) {   // CUDA0's key heads in place (dec_gdn_rec's head map); the peer's arrive in the combine
         const GsLayer& GL = v_.gs_layers_[(size_t) (gi - gdn_first)];
         const int C0 = (int) (C / HK * v_.gs_nk0_), Z0 = (int) (ZV / HK * v_.gs_nk0_);
@@ -56,7 +80,11 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.k0 = 0; ra.nk = v_.gs_nk0_; ra.qkv_out = qkv;
         ra.o = v_.y_;   // the one-launch body's raw-y writer: a null a.o silently skips the epilogue (the goal-2 bug class -- dec_gdn_rec now refuses it)
-        dec_gdn_rec(ra, n, cs);
+        // [pb7c-b] the sm_86 one-launch rec_kernel compiles NO norm/q8_1 epilogue (the block at
+        // gdn_window.cu:472-497 lives under #if !DM_REC_NO_CLUSTERS, FALSE on the CUDA-13 sm_86
+        // pass): route through rec()'s two-launch split+norm pair (Sol round-5 verdict B),
+        // exactly like the batch_rec_ arm's RB1 fix -- else dense_proj(4) projects a stale xq_.
+        rec(ra);
         dense_proj(4, GL.to, GL.wo0, v_.xq_, v_.bo_, Z0, (int) N, n, cs);
         goto gdn_done;
     }
@@ -98,29 +126,6 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
     const int gdnf = (!has_gdn_l && (!v_.batch_rec_ || pair_ok) && dec_gdn_rec_supported((int) N) &&
                       (v_.batch_rec_ || n <= kVerifySegMaxT))
                          ? dec_gdnf_mode() : 0;
-    auto rec = [&](const DecRecArgs& ra_in) {
-        if (v_.batch_rec_) {
-            dec_gdn_rec_seg(ra_in, v_.segb_, (size_t) gi * gdn_floats, n, std::min(n, kVerifySegMaxT), cs);
-#if BASALT_CUDA_CC < 90
-            // RB1: the segmented SPLIT kernel writes raw o (v_.y_), not the Q8_1 yq (v_.xq_) --
-            // without this norm launch the batch branch returns with xq_ stale and out_proj()
-            // projects the previous layer's q8_1 (the goal-2 epilogue-skip class on the graph-
-            // capture route: stress S8 garbled BOTH slots from token 0). The non-batch pair
-            // below always norms; sm_90+ SegK fuses it. Guard mirrors gdn_window.cu:1033.
-            kernels::dec_gdn_rec_norm(ra_in, n, cs);
-#endif
-            return;
-        }
-        // The sm_86 one-launch rec_kernel IS the split body: with a null a.o its
-        // `if (a.o)` guard skips every raw-y write and `if constexpr (!SPLIT)` skips
-        // the norm/q8_1 epilogue, leaving v_.xq_ = the stale q8_1 of mixed_ for
-        // out_proj (the goal-2 coherence bug: cross-tree cos +0.02, ratio 6.85).
-        // The two-launch pair is the only correct route on this branch -- no flag.
-        DecRecArgs ra = ra_in;
-        if (!ra.o) ra.o = v_.y_;                       // SPLIT writes a.o unconditionally when non-null
-        { PdlScope pr(pdl);        kernels::dec_gdn_rec_split(ra, n, cs); }
-        { PdlScope pn(pdl, true);  kernels::dec_gdn_rec_norm(ra, n, cs); }   // PLAIN: reads every rank's a.o
-    };
     const bool gdnf_ok = l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr;
     const bool gdnf_fork = gdnf >= 2 && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && gdnf_ok;
     auto gdnf_z_side = [&] {
@@ -181,10 +186,9 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
         ra.o = v_.y_;   // the one-launch body's raw-y writer: a null a.o silently skips the epilogue (the goal-2 bug class -- dec_gdn_rec now refuses it)
         cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
         for (int i = 3; i <= 5; ++i) stamp(l, i);
-        {
-            PdlScope pr(pdl, true);   // after the join
-            dec_gdn_rec(ra, n, cs);
-        }
+        // [pb7c-b] see :59: rec()'s pair (split under PdlScope(pdl), norm PLAIN per :122)
+        // replaces the epilogue-less one-launch; the join above orders it after the z side-stream.
+        rec(ra);
         stamp(l, 6);
         out_proj();
         goto gdn_done;
@@ -215,16 +219,13 @@ bool Verifier::WindowRecorder::gdn(const kernels::LoopStep& stp, const LayerView
             dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
             if (l == 0) tok(5, v_.z_, (int64_t) n * ZV);   // [pb7c-t] stage 5: the gate rows
-            if (l == 0) tok_b(4, (const uint8_t*) v_.xq_, (int64_t) n * (ZV / 32) * 36);   // [pb7c-t2] Q8_1 BEFORE the recurrence (Sol's stale-activation control)
+            if (l == 0) tok_b(4, (const uint8_t*) v_.xq_, (int64_t) n * (N / 32) * 36);   // [pb7c-t2][Sol r5 §5] the INCOMING activation's Q8_1 = quantized mixed_ at N=2048: 2,304 B/window-row (the 4,608 B half was unproduced scratch)
             ra.o = v_.y_;   // the one-launch body's raw-y writer: a null a.o silently skips the epilogue (the goal-2 bug class -- dec_gdn_rec now refuses it)
-            dec_gdn_rec(ra, n, cs);
+            // [pb7c-b] see :59: the two-launch pair is the only sm_86-correct route (Sol
+            // round-5 verdict B); the ADAMANT_PB7_NORM A/B is now unconditional -- removed.
+            rec(ra);
             stamp(l, 6);
-            // [pb7c-t2] stage 6 width = ZV (the recurrence's output rows, not N); the Q8_1
-            // fingerprint is a BYTE sum (uint8 bits as floats read nan). ADAMANT_PB7_NORM=1
-            // adds the split branch's dec_gdn_rec_norm epilogue after dec_gdn_rec (the A/B).
-            static const bool norm_ab = getenv("ADAMANT_PB7_NORM") != nullptr;
-            if (norm_ab) dec_gdn_rec_norm(ra, n, cs);
-            if (l == 0) { tok(6, v_.y_, (int64_t) n * ZV); tok_b(7, (const uint8_t*) v_.xq_, (int64_t) n * (ZV / 32) * 36); }
+            if (l == 0) { tok(6, v_.y_, (int64_t) n * ZV); tok_b(7, (const uint8_t*) v_.xq_, (int64_t) n * (ZV / 32) * 36); }   // [pb7c-t2] post-norm yq = ZV rows: 4,608 B
             out_proj();
         }
         goto gdn_done;
