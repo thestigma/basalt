@@ -734,7 +734,7 @@ __device__ void cn_lo(const HcFusedArgs& a, const float* cnp, const float* cns, 
             float v = 0.0f;
 #pragma unroll
             for (int c = 0; c < HC; ++c)
-                v = fmaf(rs_s[ik * HC + c], __uint_as_float((unsigned) qi[2 * c]) + __uint_as_float((unsigned) qi[2 * c + 1]), v);
+                v = fmaf(rs_s[ik * HC + c], qi[2 * c] + qi[2 * c + 1], v);   // [pb7c-3A fix] qi is plain FP32 (the regex missed this bitcast pair)
             a.inject_out[tid] = v;
         }
     }
@@ -1076,7 +1076,7 @@ __device__ void hc_top10(const float* logits, int32_t* ids, float* weights, int 
         for (int i = 0; i < 16; ++i) w[i] = ld_tagged_raw(tg + lane + i * 32);
         tagged_settle(w, tag, [&](int i) { return tg + lane + i * 32; });
 #pragma unroll
-        for (int i = 0; i < 16; ++i) values[i] = w[i];
+        for (int i = 0; i < 16; ++i) values[i] = __uint_as_float((unsigned) w[i]);   // [pb7c-3A fix] tg's words are still tagged (tag<<32|f32): unpack, don't numerically convert
     } else {
 #pragma unroll
         for (int i = 0; i < 16; ++i) values[i] = __ldcg(logits + lane + i * 32);
@@ -1242,17 +1242,16 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
                     cn_dot<T>(w, tid, smem, L.cnp);   // [pb7c-3A] the nullptr was the cnp64 slot
                 }
             }
-            // [pb7c-3A] Sol r6 §2-C: release-publish EVERY claimed down item -- OUTSIDE the
-            // w.q != nullptr block, so an injection item with no matrix still signals (else a
-            // no-inject read waits for a nonexistent item and never reaches CN_ND=72). NOT
-            // cta_signal's __syncthreads wrapper: cn_dot's warp-level '4*warp >= w.nrows'
-            // early-return leaves some warps never reaching a CTA barrier -> the signal
-            // deadlocks (the 18:55 run: 'timed out at layer 0; the GPU did not finish').
-            // Upstream hc_fused_prims.cuh:103 form: tid 0 fences, then red.release.
-            if (tid == 0) {
-                __threadfence();
+            // [pb7c-3A fix C] Sol r7 §1-C: the upstream hc_fused_prims.cuh:103 shape is
+            // __syncthreads(); if (tid==0) red.release -- cn_dot's '4*warp >= w.nrows' return
+            // exits to the CALLER, so every warp still reaches this barrier; the 19:05
+            // no-barrier variant let tid 0 publish before other warps' partial stores landed
+            // (a weakened contract; the 18:55 barrier deadlock needs re-diagnosis, kept open).
+            // Publish EVERY claimed down item -- OUTSIDE the w.q != nullptr block (an
+            // injection item with no matrix still counts: the CN_ND=72 witness).
+            __syncthreads();
+            if (tid == 0)
                 asm volatile("red.release.gpu.global.add.u32 [%0], 1;" ::"l"(&sy->down.v) : "memory");
-            }
             stamp<DBG>(dbg, b, 3, tid);
         } else if (item < it.rt) {
             const UpSlice sl = up_slice(item - it.up, it.nu);
