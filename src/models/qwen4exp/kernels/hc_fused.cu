@@ -922,8 +922,8 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
 #pragma unroll
         for (int s = 0; s < LR / 32; ++s) {
             uint32_t q[4];
-            asm("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                : "=r"(q[0]), "=r"(q[1]), "=r"(q[2]), "=r"(q[3]) : "r"(addr + s * ks));
+            asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"   // [pb7c-ldm]
+                : "=r"(q[0]), "=r"(q[1]), "=r"(q[2]), "=r"(q[3]) : "r"(addr + s * ks) : "memory");
             const HcQ81& xb = loq[(g < T ? g : 0) * (LR / 32) + s];
             const uint32_t b0 = g < T ? *reinterpret_cast<const uint32_t*>(xb.qs + 4 * t4) : 0u;
             const uint32_t b1 = g < T ? *reinterpret_cast<const uint32_t*>(xb.qs + 16 + 4 * t4) : 0u;
@@ -944,8 +944,11 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
 #pragma unroll
     for (int s = 0; s < NG8; ++s) {
         uint32_t q[4];
-        asm("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-            : "=r"(q[0]), "=r"(q[1]), "=r"(q[2]), "=r"(q[3]) : "r"(addr + s * ks));
+        // [pb7c-ldm] Sol r14: the fragment load reads shared memory through `addr` -- without
+        // `volatile` + a "memory" clobber the compiler may CSE/hoist it across the
+        // cp_wait0()/__syncthreads() staging edge (upstream hc_fused_i8.cuh carries the same asm).
+        asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+            : "=r"(q[0]), "=r"(q[1]), "=r"(q[2]), "=r"(q[3]) : "r"(addr + s * ks) : "memory");
         // [pb7c-mix2] Sol r13 §3: the ldmatrix fragment for the watched columns' owning lanes
         // (warp 0/2/4/6, g==0, t4==0 -- the r12 §3 table's unique writers).
         // r12 §3 ownership: (col 0: warps 0/2/4/6 lane 0; col 1089: same warps lane 4), h=0 j=0.
