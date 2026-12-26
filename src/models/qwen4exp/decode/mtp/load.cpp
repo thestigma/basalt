@@ -1,6 +1,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "basalt/kernels/wait_abort.hpp"
 
 namespace basalt::core {
 
@@ -120,6 +121,7 @@ uint64_t MtpDrafter::working_bytes(const ModelGeometry& g, int64_t k, int64_t ma
 bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionState& ss, int max_t, LoadPlan& plan, std::string& err,
                       int64_t window) {
     cudaGetDevice(&device_);   // a layer split's last stage on another GPU: the drafter lives there
+    if (!basalt::kernels::wait_abort_try_init()) { err = "mtp: no device wait-abort word"; return false; }
     g_ = &g;
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;

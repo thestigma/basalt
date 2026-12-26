@@ -1123,13 +1123,14 @@ __device__ void hc_router_rows(const HcFusedArgs& a, const uint16_t* wsm, int e0
 // `tg` non-null: the logits come as tagged data (settled on `tag`) instead of plain floats from `logits`.
 template <bool DBG>
 __device__ void hc_top10(const float* logits, int32_t* ids, float* weights, int lane, uint32_t* cand,
-                         unsigned long long* dbg, int b, const unsigned long long* tg, unsigned tag) {
+                         unsigned long long* dbg, int b, const unsigned long long* tg, unsigned tag,
+                       unsigned long long* abort) {
     float values[16];
     if (tg != nullptr) {
         unsigned long long w[16];
 #pragma unroll
         for (int i = 0; i < 16; ++i) w[i] = ld_tagged_raw(tg + lane + i * 32);
-        tagged_settle(w, tag, [&](int i) { return tg + lane + i * 32; });
+        tagged_settle(w, tag, [&](int i) { return tg + lane + i * 32; }, abort);
 #pragma unroll
         for (int i = 0; i < 16; ++i) values[i] = __uint_as_float((unsigned) w[i]);   // [pb7c-3A fix] tg's words are still tagged (tag<<32|f32): unpack, don't numerically convert
     } else {
@@ -1227,8 +1228,8 @@ __device__ void hc_top10(const float* logits, int32_t* ids, float* weights, int 
 template <bool DBG>
 __device__ __noinline__ void hc_top10_item(const float* logits, int32_t* ids, float* weights, int lane, uint32_t* cand,
                                            unsigned long long* dbg, int b, const unsigned long long* tg,
-                                           unsigned tag) {
-    hc_top10<DBG>(logits, ids, weights, lane, cand, dbg, b, tg, tag);
+                                           unsigned tag, unsigned long long* abort) {
+    hc_top10<DBG>(logits, ids, weights, lane, cand, dbg, b, tg, tag, abort);
 }
 
 // ---------------------------------------------------------------- the kernel
@@ -1360,7 +1361,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
                 if (warp >= 1 && warp <= 3)
                     hc_top10_item<DBG>(L.t10_dummy, reinterpret_cast<int32_t*>(L.t10_scratch + (size_t) b * 2 * KT),
                                        L.t10_scratch + (size_t) b * 2 * KT + KT, tid & 31,
-                                       reinterpret_cast<uint32_t*>(smem) + (warp - 1) * CAND_WORDS, nullptr, b, nullptr, 0);
+                                       reinterpret_cast<uint32_t*>(smem) + (warp - 1) * CAND_WORDS, nullptr, b, nullptr, 0, nullptr);
                 __syncthreads();
             }
             stamp<DBG>(dbg, b, 8, tid);
@@ -1368,7 +1369,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
             uint32_t* cand = reinterpret_cast<uint32_t*>(smem) + k * CAND_WORDS;
             if (k < T)
                 hc_top10_item<DBG>(a.logits + (size_t) k * NE, a.ids + (size_t) k * KT, a.weights + (size_t) k * KT, tid & 31,
-                                   cand, tid < 32 ? dbg : nullptr, b, L.lg64 + (size_t) k * NE, tag);
+                                   cand, tid < 32 ? dbg : nullptr, b, L.lg64 + (size_t) k * NE, tag, a.abort);
             if (a.pub_ctr != nullptr) cta_signal(a.pub_ctr + 1, tid);   // the ids are out
             __syncthreads();
             stamp<DBG>(dbg, b, 6, tid);
@@ -1382,7 +1383,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) 
                 if (sh) stage_bytes(smem + bytes, a.w_gate_sh, N * 2, tid, THREADS);
                 cp_commit();
             }
-            cta_wait(&sy->up.v, (unsigned) it.nu, tid, false);
+            cta_wait(&sy->up.v, (unsigned) it.nu, tid, false, a.abort);
             cp_wait0();
             __syncthreads();
             stamp<DBG>(dbg, b, 4, tid);
@@ -2005,6 +2006,11 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
     }
     HcLaunch L{};
     L.a = a;
+    if (L.a.abort == nullptr) L.a.abort = wait_abort_device_word();
+    if (L.a.abort == nullptr) {
+        basalt::log::error("basalt", "hc_fused_read: no device wait-abort word");
+        std::exit(1);
+    }
     L.nb = d.sms;
     L.slot = g_slot;
     g_slot = (g_slot + 1) % NSLOT;

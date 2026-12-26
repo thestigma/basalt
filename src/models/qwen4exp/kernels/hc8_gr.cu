@@ -435,7 +435,12 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.qu = vu.q; p.su = vu.s; p.su_row = vu.srow;
     if (inj) { p.qi = vi.q; p.si = vi.s; p.si_row = vi.srow; }
     p.T = n_tok; p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
-    p.apply = a[0].apply; p.eps = a[0].eps; p.abort = a[0].abort;
+    p.apply = a[0].apply; p.eps = a[0].eps;
+    p.abort = a[0].abort != nullptr ? a[0].abort : wait_abort_device_word();
+    if (p.abort == nullptr) {
+        basalt::log::error("basalt", "hc8_gr_read: no device wait-abort word");
+        std::exit(1);
+    }
     cudaStream_t st = (cudaStream_t) stream;
     const unsigned rows = (unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS);
     int dev = 0; (void) cudaGetDevice(&dev);

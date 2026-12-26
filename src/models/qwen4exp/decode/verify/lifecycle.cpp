@@ -365,6 +365,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     release_gpu_fn().store(&release_live_verifiers);
     cudaGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
+    if (!basalt::kernels::wait_abort_try_init()) { err = "verify: no device wait-abort word"; return false; }
     prepare_device();   // Adamant: the static prepare_device() (fused_gr_check/hc_fused_init/wait_abort_init)
                         // additionally calls mid_chain_init(); mid_chain.cu stays excluded on this port
                         // (qwen4exp.cmake), so its init symbol is stubbed -- see the mid_chain note there

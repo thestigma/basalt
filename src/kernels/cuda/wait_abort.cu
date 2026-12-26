@@ -119,13 +119,20 @@ unsigned long long wait_abort_code() {
 
 std::string wait_abort_text(unsigned long long code) {
     const unsigned who = (unsigned) (code >> 56) & 0x7fu;
+    const unsigned kind = (unsigned) (code >> 48) & 0xffu;
+    const unsigned line = (unsigned) (code >> 32) & 0xffffu;
     char buf[128];
+    if (who == kWaitHcFused && line != 0) {
+        std::snprintf(buf, sizeof buf, "hc_fused down arrival: observed %u, expected %u, block %u",
+                      kind, line, (unsigned) code);
+        return buf;
+    }
     std::snprintf(buf, sizeof buf, "%s: kind %u, line %u, block %u",
                   who == kWaitMidChain ? "mid chain" : who == kWaitCommitFinisher ? "commit finisher"
                   : who == kWaitHostRelease ? "released by the host" : who == kWaitHc8Gr ? "hc8_gr arrival"
                   : who == kWaitLazyTier ? "lazy commit tier wait" : who == kWaitRingPub ? "ring publisher"
                   : who == kWaitHcFused ? "hc_fused" : who == kWaitDmWait ? "dm wait" : "device wait",
-                  (unsigned) (code >> 48) & 0xffu, (unsigned) (code >> 32) & 0xffffu, (unsigned) code);
+                  kind, line, (unsigned) code);
     return buf;
 }
 
