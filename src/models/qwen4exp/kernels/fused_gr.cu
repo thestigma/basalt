@@ -2,6 +2,7 @@
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/wait_abort.hpp"   // [pb7d] wait_abort_device_word() at the entry points
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "smem_opt_in.cuh"
@@ -82,6 +83,15 @@ static void a3b_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, v
 
 // the entry points, to the active shape's copy
 void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream, unsigned long long* stamp_buf, int stamp_i0) {
+    // [pb7d] the sticky word's __host__ resolve (the dec_moe_host.cuh:12 idiom): every caller's
+    // default-null FusedGrArgs::abort becomes the real word at this choke point, so hc8_gr's
+    // row-arrival wait (kWaitHc8Gr, hc8_gr.cu:253) can never silently accept a timed-out
+    // window because one of the four production builders (mtp/forward.cpp, record_head.cpp,
+    // record_layer.cpp) forgot to wire it.  (Mutable in-place: the builders own stack-local
+    // fa[] vectors, re-read per call; the oracle's wired args keep theirs.)
+    FusedGrArgs* m = const_cast<FusedGrArgs*>(a);   // the const is the CALLER's view; the resolve is host-side bookkeeping
+    for (int t = 0; t < n_tok; ++t)
+        if (m[t].abort == nullptr) m[t].abort = wait_abort_device_word();
     switch (shape_index()) {
         case kMoeShape: q4_moe::fused_gr_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0); break;
         case kA3bShape: a3b_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0); break;
@@ -96,6 +106,10 @@ bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr) {
     }
 }
 void fused_gr_read(const FusedGrArgs& a, void* stream) {
+    // [pb7d] the sticky word's __host__ resolve (see fused_gr_read_multi): the layer_run.cpp
+    // builders' default-null abort becomes the real word at this choke point.
+    if (a.abort == nullptr)
+        const_cast<FusedGrArgs&>(a).abort = wait_abort_device_word();
     switch (shape_index()) {
         case kMoeShape: q4_moe::fused_gr_read(a, stream); break;
         case kA3bShape: a3b_read(a, stream); break;

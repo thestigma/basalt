@@ -2109,10 +2109,15 @@ static void hc_fused_read_wide(const HcFusedArgs& a, void* stream) {
 // the previous one only at its end.  The published counts (pub_ctr) are one read's, so a wide window has none.
 #ifndef HC_FUSED_READ
 #define HC_FUSED_READ hc_fused_read
-void hc_fused_read_a3b(const HcFusedArgs& a, void* stream);
+void hc_fused_read_a3b(HcFusedArgs a, void* stream);   // [pb7d] by-value like HC_FUSED_READ (the a3b TU includes this file and defines the same signature)
 #define HC_FUSED_DISPATCH 1
 #endif
-void HC_FUSED_READ(const HcFusedArgs& a, void* stream) {
+void HC_FUSED_READ(HcFusedArgs a, void* stream) {
+    // [pb7d] the sticky word's __host__ resolve (the dec_moe_host.cuh:12 / verify_kernels.cu:331
+    // pf_copy idiom): every caller's default-null HcFusedArgs::abort becomes the real word at
+    // this single choke point, so a bounded wait's 5 s timeout can never silently accept a
+    // window (kWaitHcFused @ :1331, tagged_settle @ :283/:313) because one call site forgot it.
+    if (a.abort == nullptr) a.abort = wait_abort_device_word();
 #ifdef HC_FUSED_DISPATCH
     if (a.n_embd == 2048) {   // the 2048-wide shape: the pack's hc_fp8 rows read as NInfer's FP8 mix chain, else the 8-bit copies' read built at that width
         if (!hc_fp8_mix_has(a.w_down)) return hc_fused_read_a3b(a, stream);
