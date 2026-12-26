@@ -12,6 +12,7 @@
 // with no permutation at all.
 #include "basalt/models/qwen4exp/kernels/gr.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/kernels/wait_abort.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/models/qwen4exp/kernels/native_gr_norm.hpp"
@@ -96,9 +97,15 @@ void gr_read(const float* R, const float* w_norm, const uint16_t* w_down, const 
         fa.R = R; fa.apply = false; fa.w_norm = w_norm; fa.w_down = w_down; fa.w_up = w_up; fa.w_inject = w_inject;
         fa.eps = eps; fa.lo = ws.lo; fa.rs = ws.gated; fa.inject_out = inject; fa.mixed = mixed;
         if (hc8_gr_read_multi(&fa, 1, s.n_embd, s.hc, stream)) {
-            if (stream == nullptr && cudaDeviceSynchronize() != cudaSuccess) {
-                basalt::log::error("basalt", "gr_read: the 8-bit read failed");
-                std::exit(1);
+            if (stream == nullptr) {
+                if (cudaDeviceSynchronize() != cudaSuccess) {
+                    basalt::log::error("basalt", "gr_read: the 8-bit read failed");
+                    std::exit(1);
+                }
+                if (const auto code = wait_abort_code(); code != 0) {
+                    basalt::log::error("basalt", "gr_read: a device wait timed out (%s)", wait_abort_text(code).c_str());
+                    std::exit(1);
+                }
             }
             return;
         }

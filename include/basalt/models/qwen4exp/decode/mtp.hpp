@@ -26,6 +26,7 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/kernels/sampler.hpp"
+#include "basalt/kernels/wait_abort.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -307,10 +308,16 @@ public:
         const OnDevice on_device(device_);
         cs_busy_ = false;
         if (cs_ && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
-        return true;
+        return waits_intact(err);
     }
 
 private:
+    static bool waits_intact(std::string& err) {
+        const auto code = basalt::kernels::wait_abort_code();
+        if (code == 0) return true;
+        err = "mtp: a device wait timed out (" + basalt::kernels::wait_abort_text(code) + "); restart the engine";
+        return false;
+    }
     /// reuse_row: the full layer's row 0 from the catch-up's row *row_ (full, T == 1)
     bool record_forward(int T, int step_row0, cudaStream_t cs, std::string& err, bool reuse_row = false);
     void record_hidden(const float* R, int T, uint8_t* xq, cudaStream_t cs);

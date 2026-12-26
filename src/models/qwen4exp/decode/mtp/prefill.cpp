@@ -45,6 +45,7 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
     const int64_t batch = prefill_group();
     const int64_t skip = split_bounce_first_row(first_needed, cell0, n, batch);
     const OnDevice on_device(device_);
+    if (!waits_intact(err)) return false;
     note_cells(cell0 + skip, cell0 + n);
     const Clock::time_point t0 = Clock::now();
     const int64_t HCN = g_->hc * g_->n_embd;
@@ -114,6 +115,7 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
             return false;
         }
     }
+    if (!waits_intact(err)) return false;
     ms_prefill += ms_since(t0);
     return true;
 }

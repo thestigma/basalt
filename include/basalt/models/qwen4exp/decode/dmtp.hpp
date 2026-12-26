@@ -112,7 +112,7 @@ public:
     bool draft_core(int sess, const float* emb, const float* h_mtp, int64_t pos, cudaStream_t s, std::string& err);
     /// The last round's tokens and chances (T1 first, then drafts() of them; at most max_n; none without a head);
     /// syncs `s` — the round's one read.
-    int take(cudaStream_t s, int32_t* ids, float* conf, int max_n);
+    bool take(cudaStream_t s, int32_t* ids, float* conf, int max_n, int& n, std::string& err);
     /// The MTP's device outputs the draft graph reads beside the MTP's captured hidden: the first draft's id, its
     /// chance, and the hidden the conditioner starts from.  Fixed locations; set once before `prewarm`.
     void set_draft_sources(const int32_t* t1_tok, const float* t1_prob, const float* h_mtp);

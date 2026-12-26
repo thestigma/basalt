@@ -27,6 +27,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
         err = "mtp: draft arguments out of range";
         return false;
     }
+    if (!waits_intact(err)) return false;
     note_cells(p, p + T + max_t_ + 1);
     if (n_xcap_ > 0) {   // the window's committed picks (rows 0..a) may hold names the subset lacks
         for (int t = 0; t <= a; ++t) ctx_note(tokens[t]);
@@ -53,6 +54,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
             return false;
         }
         cs_busy_ = false;
+        if (!waits_intact(err)) return false;
     }
     const int64_t NH = g_->n_head;
     auto put = [&](int row, int64_t cell) {
@@ -120,6 +122,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                 basalt::platform::load_fence();   // the token was seen: its probability is read after it
             };
             wait_step(0);
+            if (!waits_intact(err)) { cs_busy_ = true; return false; }
             // every draft arrived: the graph's kernels are done, only its skipped steps' conditional nodes remain
             bool arrived = cond && ((volatile int32_t*) h_out_)[0] >= 0;
             drafts[0] = ((volatile int32_t*) h_out_)[0];
@@ -144,6 +147,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                 }
                 prefetch_ple(drafts[j - 1]);
                 wait_step(j);
+                if (!waits_intact(err)) { cs_busy_ = true; return false; }
                 if (cond && ((volatile int32_t*) h_out_)[j] < 0) {   // the graph ended without it: the sync says why
                     arrived = false;
                     break;
@@ -165,6 +169,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                     return false;
                 }
                 cs_busy_ = false;
+                if (!waits_intact(err)) return false;
             } else {
                 cs_busy_ = true;
             }

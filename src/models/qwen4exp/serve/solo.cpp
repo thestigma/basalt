@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+#include "basalt/kernels/wait_abort.hpp"
 // src/models/qwen4exp/serve/solo.cpp - a start without slots (a KV format whose attention cannot run batch windows): the
 // one conversation's windows run on the verifier's solo path, its kept rows commit at once, and the draft layer drafts from
 // the window's rows, all behind the same session hooks as a slot.
@@ -362,7 +363,8 @@ Result Engine::solo_draft_dmtp(int32_t anchor, int64_t pos) {
     if (done) cudaStreamWaitEvent(s, done, 0);   // the block reads the MTP's outputs
     if (!dmtp.draft(sess, anchor, pos, s, e)) return {Status::Error, e};
     // Queue the block first. While it runs, append T1 to the anchor prefix. Verify rechecks the row keys.
-    if (issue && done && cudaEventSynchronize(done) == cudaSuccess) {
+    if (issue && done && cudaEventSynchronize(done) == cudaSuccess &&
+        basalt::kernels::wait_abort_code() == 0) {
         int32_t ids[basalt::core::kMtpChainMax]{};
         if (mtp.draft_more(0, ids, nullptr) > 0) {
             int32_t prev[2] = {state->ple_prev[1], anchor};
@@ -371,7 +373,7 @@ Result Engine::solo_draft_dmtp(int32_t anchor, int64_t pos) {
             state->ple.table->prefetch_rows(rows);
         }
     }
-    solo_n_ = dmtp.take(s, solo_draft_, solo_conf_, 1 + dmtp.drafts());
+    if (!dmtp.take(s, solo_draft_, solo_conf_, 1 + dmtp.drafts(), solo_n_, e)) return {Status::Error, e};
     return {};
 }
 

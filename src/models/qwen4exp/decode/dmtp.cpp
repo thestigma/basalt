@@ -13,6 +13,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/wait_abort.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/log.hpp"
@@ -550,16 +551,24 @@ bool DmtpDrafter::draft_core(int sess, const float* emb, const float* h_mtp, int
     return draft_launch(sess, emb, h_mtp, pos, s, false, err);
 }
 
-int DmtpDrafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
-    cudaStreamSynchronize(s);
+bool DmtpDrafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n, int& n, std::string& err) {
+    n = 0;
+    if (const auto e = cudaStreamSynchronize(s); e != cudaSuccess) {
+        err = std::string("dmtp: finishing the draft failed: ") + cudaGetErrorString(e);
+        return false;
+    }
+    if (const auto code = kernels::wait_abort_code(); code != 0) {
+        err = "dmtp: a device wait timed out (" + kernels::wait_abort_text(code) + "); restart the engine";
+        return false;
+    }
     if (case_dumped_) {   // the stream is synced: the case's rows are on the host
         case_write(case_at_pos_);
         case_dumped_ = false;
     }
-    const int n = head_ != nullptr ? std::min(1 + drafts(), max_n) : 0;
+    n = head_ != nullptr ? std::min(1 + drafts(), max_n) : 0;
     std::copy(h_ids_, h_ids_ + n, ids);
     std::copy(h_conf_, h_conf_ + n, conf);
-    return n;
+    return true;
 }
 
 void DmtpDrafter::set_draft_sources(const int32_t* t1_tok, const float* t1_prob, const float* h_mtp) {
