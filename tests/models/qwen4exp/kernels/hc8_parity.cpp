@@ -156,6 +156,7 @@ int main(int argc, char** argv) {
         }
         K::fused_gr_read_multi(a, (int) tok.size(), out.xn, nullptr);
         const cudaError_t se = cudaDeviceSynchronize();
+        expect(se == cudaSuccess, "synchronize clean");   // [hc8-flake] a sync error is a failure, not a note
         if (se != cudaSuccess) std::printf("  SYNC-ERROR: %s\n", cudaGetErrorString(se));
     };
     std::vector<int> all(TM);
@@ -166,8 +167,9 @@ int main(int argc, char** argv) {
             // hc8-flake localization (test-only, 12-27): the reference run is the widest launch
             // (3 tile-pairs sharing the monotonic done[] counter); name its 1 s bound-break, if any,
             // before comparing subsets against it.
-            if (const unsigned long long ab = K::wait_abort_code(); ab != 0)
-                std::printf("  WAIT-ABORT: %s\n", K::wait_abort_text(ab).c_str());
+            const unsigned long long ab = K::wait_abort_code();
+            expect(ab == 0, "no wait-abort");             // [hc8-flake] a bound-break is a failure, not a note
+            if (ab != 0) std::printf("  WAIT-ABORT: %s\n", K::wait_abort_text(ab).c_str());
             run(1, o[1], all, apply, inject);
             run(2, o[2], all, apply, inject);
             Err e[2][5];
@@ -197,11 +199,12 @@ int main(int argc, char** argv) {
             const std::vector<std::vector<int>> sets = {{0}, {5}, {7, 2, 4}, {3, 1}, {6, 0, 2, 5, 1, 7, 4},
                                                        {20, 3, 11, 9, 0, 17, 5, 22, 14, 1, 8}};
             bool same = true;
-            int first_k = -1, first_t = -1, first_si = -1;   // hc8-flake localization (test-only, 12-27)
+            int first_k = -1, first_t = -1, first_si = -1, first_e = -1;   // hc8-flake localization (test-only, 12-27)
             for (size_t si = 0; si < sets.size(); ++si) {
                 const auto& s = sets[si];
                 run(0, o[2], s, apply, inject);
                 const unsigned long long ab = K::wait_abort_code();   // this subset launch's own bound-break
+                expect(ab == 0, "no wait-abort");
                 if (ab != 0) std::printf("  WAIT-ABORT subset %zu: %s\n", si, K::wait_abort_text(ab).c_str());
                 float* p2[5] = {o[2].mix, o[2].lo, o[2].io, o[2].rs, o[2].R};
                 for (int k = 0; k < 5; ++k) {
@@ -216,29 +219,35 @@ int main(int argc, char** argv) {
                 }
             }
             std::printf("  token count / column independence: %s\n", same ? "bitwise" : "DIFFERS");
-            if (!same) std::printf("  first divergence: buffer '%s' token %d subset %zu\n", nm[first_k], first_t, (size_t) first_si);
+            if (!same) std::printf("  first divergence: buffer '%s' token %d subset %zu element %d\n", nm[first_k], first_t, (size_t) first_si, first_e);
             // [hc8-flake] ref-stability probe (test-only): re-run the reference and diff it against the
             // kept h0 snapshots -- distinguishes an unstable reference launch from subset-side drift.
             {
                 run(0, o[2], all, apply, inject);
                 const unsigned long long ab = K::wait_abort_code();
+                expect(ab == 0, "no wait-abort");
                 if (ab != 0) std::printf("  WAIT-ABORT ref2: %s\n", K::wait_abort_text(ab).c_str());
                 float* p2[5] = {o[2].mix, o[2].lo, o[2].io, o[2].rs, o[2].R};
-                int first_k = -1, first_t = -1;
+                int first_k = -1, first_t = -1, first_e = -1;
+                bool ref_same = true;   // [hc8-flake] a0966a3bc bug: this block reused the subset loop's
+                                        // `same`, so a prior subset failure forged 'reference DIFFERS
+                                        // token -1' (and read nm[-1], UB). Independent flag, per Astra turn-5.
                 for (int k = 0; k < 5; ++k) {
                     if (k == 2 && !inject) continue;
                     const std::vector<float> h = get(p2[k], n[k]);
                     const size_t per = n[k] / TM;
                     for (int t = 0; t < TM; ++t) {
-                        const bool eq = std::memcmp(h.data() + t * per, h0[k].data() + t * per, per * 4) == 0;
-                        if (!eq && first_k < 0) { first_k = k; first_t = t; }
-                        same = same && eq;
+                        int bad = -1;
+                        for (size_t i = 0; i < per; ++i)
+                            if (std::memcmp(&h[t * per + i], &h0[k][t * per + i], 4) != 0) { bad = (int)i; break; }
+                        const bool eq = bad < 0;
+                        if (!eq && first_k < 0) { first_k = k; first_t = t; first_e = bad; }
+                        ref_same = ref_same && eq;
                     }
                 }
-                std::printf("  reference re-run vs itself: %s%s%s\n", same ? "bitwise" : "DIFFERS",
-                            same ? "" : "  first: buffer '", same ? "" : nm[first_k]);
-                if (!same) std::printf("  ref-divergence token %d\n", first_t);
-                expect(same, "reference stability");
+                std::printf("  reference re-run vs itself: %s\n", ref_same ? "bitwise" : "DIFFERS");
+                if (!ref_same) std::printf("  ref-divergence: buffer '%s' token %d element %d\n", nm[first_k], first_t, first_e);
+                expect(ref_same, "reference stability");
             }
             expect(same, "token count / column independence");
         }
