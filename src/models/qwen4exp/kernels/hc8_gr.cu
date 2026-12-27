@@ -259,14 +259,23 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         }
     }
     __syncthreads();
+    // [hc8-gr-visibility] The arrival spin above orders peer WRITES into our view via __ldcg, but no acquire
+    // fence ordered our subsequent reads against a peer's release (__threadfence at :240, after its part[]
+    // stores); a lagging consumer's L1 could still hold the PREVIOUS launch's part[] lines after the next
+    // launch's producers passed the same counter's ceiling (the :279-280 invariant held arrival, not
+    // visibility -- the 12-27 ref-vs-ref flake, bug-index OPEN 'HC8 read intermittently violates
+    // token-count and column independence'). One fence after the wait, before any peer slice is read.
+    __threadfence();
     for (int i = threadIdx.x; i < DOWN_ROWS * TT; i += DOWN_THREADS) {
         const int r = i / TT, t = i % TT, k = grp * DOWN_ROWS + r;
         if (r % MAX_HC != c || k >= nrows) continue;
         float v = 0.0f;
+        // __ldcg on the peer reads matches the producer-side bypass (:232): the shared row's coherence is
+        // the counter's, not the line's, so no cache version may be trusted across the launch boundary.
         const float* rp = p.part + (size_t) (tile * (int) gridDim.y + grp) * (MAX_HC * (DOWN_ROWS + 1) * TT);
         for (int cc = 0; cc < p.hc; ++cc)
-            v = fmaf(rsqrtf(rp[cc * ((DOWN_ROWS + 1) * TT) + DOWN_ROWS * TT + t] / (float) p.n + p.eps),
-                     rp[cc * ((DOWN_ROWS + 1) * TT) + r * TT + t], v);
+            v = fmaf(rsqrtf(__ldcg(&rp[cc * ((DOWN_ROWS + 1) * TT) + DOWN_ROWS * TT + t]) / (float) p.n + p.eps),
+                     __ldcg(&rp[cc * ((DOWN_ROWS + 1) * TT) + r * TT + t]), v);
         if (k < p.lr) {
             const float x = v / (float) p.hc;
             p.lo[t0 + t][k] = x / (1.0f + expf(-x));
