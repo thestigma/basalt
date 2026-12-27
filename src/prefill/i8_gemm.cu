@@ -392,7 +392,7 @@ __global__ void __launch_bounds__(GV_WARPS * 32) gemv_kernel(const Args p, const
         int s = sum[0];
 #pragma unroll
         for (int t = 1; t < T; ++t) if (lane == t) s = sum[t];
-        const float v = i8_value(s, p.a_scale[lane], sg.scale[row]);
+        const float v = i8_value(s, p.a_scale[lane], sg.scale[wrow]);
         if (p.epi == (int) Epilogue::StoreBF16) {
             static_cast<__nv_bfloat16*>(sg.dst)[(int64_t) lane * sg.ld + row] = __float2bfloat16_rn(v);
         } else {
@@ -690,6 +690,11 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
                     void* ws, size_t ws_bytes) {
     if (tokens <= 0 || nseg < 1) return;
     if (tokens <= kGemvMaxT) return gemv_segmented(seg, nseg, w_cols, act, tokens, epi, stream);
+    for (int i = 0; i < nseg; ++i)
+        if (seg[i].row_ids != nullptr) {
+            basalt::log::error("basalt", "i8 gemm: a row map over %lld tokens (the few-token form only)", (long long) tokens);
+            std::exit(1);
+        }
     int64_t rows = 0;
     check(seg, nseg, w_cols, tokens, rows);
     const cudaStream_t st = (cudaStream_t) stream;
@@ -717,6 +722,10 @@ void gemv_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     for (int i = 0; i < nseg; ++i) {
         const Segment& s = seg[i];
         p.w[1 + i] = static_cast<const int8_t*>(s.w);   // the row pointers ride in the plain args
+        if (s.planes) {
+            basalt::log::error("basalt", "i8 gemv: bit planes take the head's own kernels (i8p_head)");
+            std::exit(1);
+        }
         if (s.row_ids != nullptr && s.scales == nullptr) {
             basalt::log::error("basalt", "i8 gemv: a row map takes the weight's own scales");
             std::exit(1);
