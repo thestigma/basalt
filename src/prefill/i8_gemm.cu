@@ -100,7 +100,7 @@ __device__ __forceinline__ void quad_transpose(unsigned (&w)[4], int q) {
 template <int BT_, int BR_, int WT_, int WR_, int ST_>
 struct Cfg {
     static constexpr int BT = BT_, BR = BR_, WT = WT_, WR = WR_, ST = ST_;
-    static constexpr int NT = WT * WR * 32 + 32;
+    static constexpr int NT = WT * WR * 32;
     static constexpr int WTOK = BT / WT, WROW = BR / WR;
     static constexpr int MT = WTOK / 16, MR = WROW / 8;
     static constexpr int ACT = ST * BT * BK, WGT = ST * BR * BK;
@@ -137,8 +137,8 @@ __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^
 // place into the int8 codes: four adjacent lanes a row, each its block of 32 values; a row's reads end before its writes.
 template <class C>
 __device__ __forceinline__ void decode_planes(unsigned char* ws, int tid) {
-    static_assert((C::BR * 4) % (C::NT - 32) == 0, "every lane runs the same rounds");
-    for (int it = tid; it < C::BR * 4; it += C::NT - 32) {
+    static_assert((C::BR * 4) % C::NT == 0, "every lane runs the same rounds");
+    for (int it = tid; it < C::BR * 4; it += C::NT) {
         const int row = it >> 2, j = it & 3;
         basalt::kernels::i8p::Block b;
         b.nib = *reinterpret_cast<const uint4*>(ws + sw(row, 16 * j));
