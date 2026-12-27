@@ -217,6 +217,29 @@ int main(int argc, char** argv) {
             }
             std::printf("  token count / column independence: %s\n", same ? "bitwise" : "DIFFERS");
             if (!same) std::printf("  first divergence: buffer '%s' token %d subset %zu\n", nm[first_k], first_t, (size_t) first_si);
+            // [hc8-flake] ref-stability probe (test-only): re-run the reference and diff it against the
+            // kept h0 snapshots -- distinguishes an unstable reference launch from subset-side drift.
+            {
+                run(0, o[2], all, apply, inject);
+                const unsigned long long ab = K::wait_abort_code();
+                if (ab != 0) std::printf("  WAIT-ABORT ref2: %s\n", K::wait_abort_text(ab).c_str());
+                float* p2[5] = {o[2].mix, o[2].lo, o[2].io, o[2].rs, o[2].R};
+                int first_k = -1, first_t = -1;
+                for (int k = 0; k < 5; ++k) {
+                    if (k == 2 && !inject) continue;
+                    const std::vector<float> h = get(p2[k], n[k]);
+                    const size_t per = n[k] / TM;
+                    for (int t = 0; t < TM; ++t) {
+                        const bool eq = std::memcmp(h.data() + t * per, h0[k].data() + t * per, per * 4) == 0;
+                        if (!eq && first_k < 0) { first_k = k; first_t = t; }
+                        same = same && eq;
+                    }
+                }
+                std::printf("  reference re-run vs itself: %s%s%s\n", same ? "bitwise" : "DIFFERS",
+                            same ? "" : "  first: buffer '", same ? "" : nm[first_k]);
+                if (!same) std::printf("  ref-divergence token %d\n", first_t);
+                expect(same, "reference stability");
+            }
             expect(same, "token count / column independence");
         }
     {   // gr_read on the copies: the one-token read
