@@ -12,6 +12,7 @@
 //
 //     build/hc8_parity [--bench] [--a3b]   (--a3b: Qwen4-35B-A3B's widths instead of Flash-Next's)
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
+#include "basalt/kernels/wait_abort.hpp"
 #include "basalt/models/qwen4exp/kernels/gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
@@ -133,6 +134,11 @@ int main(int argc, char** argv) {
     for (auto& x : o) alloc_out(x);
     // run `which` (0: hc8 copies, 1: bf16, 2: dequantized copies through the bf16 read) on tokens `tok` in columns 0..n-1
     auto run = [&](int which, Out& out, const std::vector<int>& tok, bool apply, bool inject) {
+        // hc8-flake localization (test-only, 12-27): the multi-read args carry the global sticky word
+        // (fused_gr.hpp:39-42); clearing it before the call makes any 1 s bound-break on THIS call's
+        // launch observable after it (wait_abort_code names who/row). Null word = the bound only
+        // breaks and never writes, so the read-back stays 0 and the check is vacuous, never false-positive.
+        K::wait_abort_clear();
         cudaMemcpy(out.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
         K::FusedGrArgs a[K::kHc8MaxT];
         for (size_t c = 0; c < tok.size(); ++c) {
@@ -149,13 +155,19 @@ int main(int argc, char** argv) {
             x.mixed = out.mix + (size_t) t * N;
         }
         K::fused_gr_read_multi(a, (int) tok.size(), out.xn, nullptr);
-        cudaDeviceSynchronize();
+        const cudaError_t se = cudaDeviceSynchronize();
+        if (se != cudaSuccess) std::printf("  SYNC-ERROR: %s\n", cudaGetErrorString(se));
     };
     std::vector<int> all(TM);
     for (int t = 0; t < TM; ++t) all[t] = t;
     for (int inject = 1; inject >= 0; --inject)
         for (int apply = 0; apply < 2; ++apply) {
             run(0, o[0], all, apply, inject);
+            // hc8-flake localization (test-only, 12-27): the reference run is the widest launch
+            // (3 tile-pairs sharing the monotonic done[] counter); name its 1 s bound-break, if any,
+            // before comparing subsets against it.
+            if (const unsigned long long ab = K::wait_abort_code(); ab != 0)
+                std::printf("  WAIT-ABORT: %s\n", K::wait_abort_text(ab).c_str());
             run(1, o[1], all, apply, inject);
             run(2, o[2], all, apply, inject);
             Err e[2][5];
@@ -185,17 +197,26 @@ int main(int argc, char** argv) {
             const std::vector<std::vector<int>> sets = {{0}, {5}, {7, 2, 4}, {3, 1}, {6, 0, 2, 5, 1, 7, 4},
                                                        {20, 3, 11, 9, 0, 17, 5, 22, 14, 1, 8}};
             bool same = true;
-            for (const auto& s : sets) {
+            int first_k = -1, first_t = -1, first_si = -1;   // hc8-flake localization (test-only, 12-27)
+            for (size_t si = 0; si < sets.size(); ++si) {
+                const auto& s = sets[si];
                 run(0, o[2], s, apply, inject);
+                const unsigned long long ab = K::wait_abort_code();   // this subset launch's own bound-break
+                if (ab != 0) std::printf("  WAIT-ABORT subset %zu: %s\n", si, K::wait_abort_text(ab).c_str());
                 float* p2[5] = {o[2].mix, o[2].lo, o[2].io, o[2].rs, o[2].R};
                 for (int k = 0; k < 5; ++k) {
                     if (k == 2 && !inject) continue;
                     const std::vector<float> h = get(p2[k], n[k]);
                     const size_t per = n[k] / TM;
-                    for (int t : s) same = same && std::memcmp(h.data() + t * per, h0[k].data() + t * per, per * 4) == 0;
+                    for (int t : s) {
+                        const bool eq = std::memcmp(h.data() + t * per, h0[k].data() + t * per, per * 4) == 0;
+                        if (!eq && first_k < 0) { first_k = k; first_t = t; first_si = (int) si; }
+                        same = same && eq;
+                    }
                 }
             }
             std::printf("  token count / column independence: %s\n", same ? "bitwise" : "DIFFERS");
+            if (!same) std::printf("  first divergence: buffer '%s' token %d subset %zu\n", nm[first_k], first_t, (size_t) first_si);
             expect(same, "token count / column independence");
         }
     {   // gr_read on the copies: the one-token read
