@@ -97,6 +97,14 @@ struct Hc8Gr {
 
 __device__ __forceinline__ float s8(uint32_t w, int j) { return (float) (int) (int8_t) (w >> (8 * j)); }
 __device__ __forceinline__ float f16f(uint16_t h) { return __half2float(__ushort_as_half(h)); }
+// [hc8-gr-acquire] Device-scope acquire load of the arrival counter (Astra turn-5 P1: __ldcg is a cache
+// hint, not an atomic synchronization operation, so the spin could not formally order the peer's release
+// before this CTA's part[] reads). Same primitive as V8's pk_moe.cu:34-37 / hc_fused_prims.cuh:73-77.
+__device__ __forceinline__ unsigned hc8_ld_acquire(const unsigned* p) {
+    unsigned v;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
 
 // The pending write's weight for stream c of token t: R' = R + bo * w.
 __device__ __forceinline__ float pend_w(const Hc8Gr& p, int t, int c) {
@@ -236,7 +244,7 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
     if (threadIdx.x == 0) {
         // the ceiling is this CTA's own arrival epoch: the last counter value still below gridDim.x, rounded up.
         // Read BEFORE the add so a late arrival can never compute a ceiling above its own arrival (deadlock).
-        const unsigned target = ((__ldcg(&p.done[row]) / gridDim.x) + 1u) * gridDim.x;
+        const unsigned target = ((hc8_ld_acquire(&p.done[row]) / gridDim.x) + 1u) * gridDim.x;
         __threadfence();
         atomicAdd(&p.done[row], 1u);
         // bounded: a plain grid never guarantees the row's other z/grp CTAs are co-resident, and no host
@@ -244,7 +252,7 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         // Past the bound the row proceeds with the partials it has (the host fails the window on the
         // resulting mismatch instead of ending the engine without a CUDA teardown).
         unsigned long long t0 = 0;
-        for (unsigned i = 0; __ldcg(&p.done[row]) < target; ++i) {
+        for (unsigned i = 0; hc8_ld_acquire(&p.done[row]) < target; ++i) {
             if ((i & 255u) == 0u) {
                 unsigned long long t;
                 asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
@@ -259,19 +267,18 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         }
     }
     __syncthreads();
-    // [hc8-gr-visibility] The arrival spin above orders peer WRITES into our view via __ldcg, but no acquire
-    // fence ordered our subsequent reads against a peer's release (__threadfence at :240, after its part[]
-    // stores); a lagging consumer's L1 could still hold the PREVIOUS launch's part[] lines after the next
-    // launch's producers passed the same counter's ceiling (the :279-280 invariant held arrival, not
-    // visibility -- the 12-27 ref-vs-ref flake, bug-index OPEN 'HC8 read intermittently violates
-    // token-count and column independence'). One fence after the wait, before any peer slice is read.
-    __threadfence();
+    // [hc8-gr-acquire] Ordering (Astra turn-5 corrected): producer CTA publishes part[] -> CTA barrier ->
+    // __threadfence() + atomicAdd (release); consumer thread 0 acquires the counter (ld.acquire.gpu above,
+    // the formal atomic-acquire __ldcg never provided) -> CTA barrier (:261) -> peer reads. The __ldcg
+    // below matches the producer-side bypass: the row's coherence is the counter's, not the line's.
+    // (a8f6fb613's all-thread __threadfence here was the empirical mitigation -- 299/800 -> 0/800 loaded;
+    // superseded by the acquire, which is the formally sound edge. The cross-launch stale-L1 story was
+    // also wrong: the test synchronizes the device between runs and same-stream grids cannot overlap --
+    // the failure is an INTRA-launch inter-CTA publication/visibility gap under scheduling contention.)
     for (int i = threadIdx.x; i < DOWN_ROWS * TT; i += DOWN_THREADS) {
         const int r = i / TT, t = i % TT, k = grp * DOWN_ROWS + r;
         if (r % MAX_HC != c || k >= nrows) continue;
         float v = 0.0f;
-        // __ldcg on the peer reads matches the producer-side bypass (:232): the shared row's coherence is
-        // the counter's, not the line's, so no cache version may be trusted across the launch boundary.
         const float* rp = p.part + (size_t) (tile * (int) gridDim.y + grp) * (MAX_HC * (DOWN_ROWS + 1) * TT);
         for (int cc = 0; cc < p.hc; ++cc)
             v = fmaf(rsqrtf(__ldcg(&rp[cc * ((DOWN_ROWS + 1) * TT) + DOWN_ROWS * TT + t]) / (float) p.n + p.eps),
