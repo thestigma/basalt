@@ -212,8 +212,11 @@ int main(int argc, char** argv) {
                     const std::vector<float> h = get(p2[k], n[k]);
                     const size_t per = n[k] / TM;
                     for (int t : s) {
-                        const bool eq = std::memcmp(h.data() + t * per, h0[k].data() + t * per, per * 4) == 0;
-                        if (!eq && first_k < 0) { first_k = k; first_t = t; first_si = (int) si; }
+                        int bad = -1;
+                        for (size_t i = 0; i < per; ++i)   // [hc8-flake] first differing ELEMENT (bitwise, u32 words)
+                            if (std::memcmp(&h[t * per + i], &h0[k][t * per + i], 4) != 0) { bad = (int)i; break; }
+                        const bool eq = bad < 0;
+                        if (!eq && first_k < 0) { first_k = k; first_t = t; first_si = (int) si; first_e = bad; }
                         same = same && eq;
                     }
                 }
