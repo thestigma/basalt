@@ -459,12 +459,16 @@ target_link_libraries(hc_fp8_mix_parity PRIVATE model_qwen4exp_kernels ${_gpu_ru
 basalt_gpu_test(NAME hc_fp8_mix_parity COMMAND hc_fp8_mix_parity)
 # the 2048-wide hc read (hc_fp8_mix.cu, its engine library) against a CPU reference, width invariance bitwise (GPU,
 # synthetic, no model; --bench adds timings)
+# Adamant: needs the split model_qwen4exp_hc_fp8_mix engine lib, which the < 89 build keeps inside
+# model_qwen4exp_kernels (cmake/model_libs.cmake:77) - same guard family as gemma4_kernels_parity.
+if(NOT BASALT_CUDA_CC LESS 89)
 add_executable(hc_fp8_mix_ref_parity tests/models/qwen4exp/kernels/hc_fp8_mix_ref_parity.cu)
 set_target_properties(hc_fp8_mix_ref_parity PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
 target_include_directories(hc_fp8_mix_ref_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(hc_fp8_mix_ref_parity PRIVATE model_qwen4exp_hc_fp8_mix $<LINK_ONLY:kernels> ${_gpu_runtime_target})
 basalt_gpu_test(NAME hc_fp8_mix_ref_parity COMMAND hc_fp8_mix_ref_parity)
 set_tests_properties(hc_fp8_mix_ref_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 add_executable(qsa_mid_parity tests/models/qwen4exp/kernels/qsa_mid_parity.cpp)
 target_include_directories(qsa_mid_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(qsa_mid_parity PRIVATE model_qwen4exp_kernels ggml_quants ${_gpu_runtime_target})
