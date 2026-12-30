@@ -108,6 +108,12 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
 /// The same with the elastic KV on (`elastic_kv`) or off, whatever is set now.
 uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi, bool elastic_kv);
+
+/// The host `QsaState` array's length for a range: the full model's QSA layers plus the loop's extra rows, or the
+/// last ordinal the init loops write (`qsa_ord0 + qsa_alloc - 1`), whichever is larger. Every allocation site
+/// (`session_init`, `slot_state_init`, `session_prompt_state`) must use this one expression: an arena sized by
+/// `qsa_alloc` with a shorter array lets `qsa_state_init` write descriptors past its end.
+int64_t qsa_descriptor_count(const ModelGeometry& g, int64_t layer_lo, int64_t layer_hi);
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1);
 /// A slot whose state was given back and backed again (zeroed): its PLE window as a new session's.

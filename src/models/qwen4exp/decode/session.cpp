@@ -99,7 +99,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     // owns the RoPE table that the others - and the prefill staging identity, and the MTP drafter - borrow.
     const uint64_t first = qsa_state_bytes(g, max_cells, true), rest = qsa_state_bytes(g, max_cells, false);
     s.qsa_state_arena = take(g.n_qsa_layers() > 0 ? first + (uint64_t) (s.qsa_alloc - 1) * rest : 0);
-    const int64_t qsa_arr_n = std::max<int64_t>(g.n_qsa_layers() + extra_q, s.qsa_ord0 + s.qsa_alloc);
+    const int64_t qsa_arr_n = qsa_descriptor_count(g, layer_lo, layer_hi);
     s.qsa_states = new QsaState[(size_t) qsa_arr_n]();
     s.qsa_buf_arena = take(qsa_buffers_bytes(g, max_cells));
 
@@ -154,6 +154,17 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
     return n + 4096;
 }
 
+int64_t qsa_descriptor_count(const ModelGeometry& g, int64_t layer_lo, int64_t layer_hi) {
+    if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
+    if (layer_lo < 0) layer_lo = 0;
+    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
+    const int64_t q_lo = layer_lo / I, q_hi = layer_hi / I;
+    const int64_t extra_q = basalt::kernels::loop_extra_qsa_slots(layer_lo, layer_hi, I);
+    const int64_t qsa_ord0 = q_lo;
+    const int64_t qsa_alloc = std::max<int64_t>(q_hi - q_lo, g.n_qsa_layers() > 0 ? 1 : 0) + extra_q;
+    return std::max<int64_t>(g.n_qsa_layers() + extra_q, qsa_ord0 + qsa_alloc);
+}
+
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo, int64_t layer_hi) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
@@ -180,7 +191,11 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
     s.gdn_state = (float*) take((uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4);
     const uint64_t rest = qsa_state_bytes(g, max_cells, false);
     s.qsa_state_arena = take(g.n_qsa_layers() > 0 ? (uint64_t) s.qsa_alloc * rest : 0);
-    s.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
+    // The compact slot's arena grew with the loop's extra QSA rows (B2), but this array was left at the bare
+    // layer count: the init loop below writes s.qsa_states[qsa_ord0 + qsa_alloc - 1] past its end. The same
+    // expression the solo (`session_init`) and prompt (`session_prompt_state`) sites use.
+    const int64_t qsa_arr_n = qsa_descriptor_count(g, layer_lo, layer_hi);
+    s.qsa_states = new QsaState[(size_t) qsa_arr_n]();
     uint8_t* qp = (uint8_t*) s.qsa_state_arena;
     const QsaState* rope = &rope_from.qsa_states[rope_from.qsa_primary()];
     QsaKvGroup group;   // the layers' pool arrays share one range (elastic states)
@@ -356,7 +371,7 @@ uint64_t prompt_session_layout(const ModelGeometry& g, int64_t max_cells, int64_
     s.gdn_ord0 = layer_lo - layer_lo / I;
     s.gdn_alloc = std::max<int64_t>((layer_hi - layer_lo) - q_n_range, 0) + extra_g;
     s.gdn_state = (float*) take((uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4);
-    const int64_t qsa_arr_n = std::max<int64_t>(g.n_qsa_layers() + extra_q, s.qsa_ord0 + s.qsa_alloc);
+    const int64_t qsa_arr_n = qsa_descriptor_count(g, layer_lo, layer_hi);
     if (s.qsa_states == nullptr && g.n_qsa_layers() > 0) s.qsa_states = new QsaState[(size_t) qsa_arr_n]();
     const uint64_t per = qsa_prompt_state_bytes(g, max_cells);
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_carve(g, max_cells, take(per), s.qsa_states[s.qsa_ord0 + j]);

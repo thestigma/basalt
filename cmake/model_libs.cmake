@@ -157,6 +157,12 @@ if(BUILD_TESTING)
   target_link_libraries(qwen4exp_meta_test PRIVATE artifact warnings)
   basalt_cpu_test(NAME qwen4exp_meta_test COMMAND qwen4exp_meta_test)
 
+  # the host QsaState array's length vs the last ordinal the session/slot init loops write (host only)
+  add_executable(qwen4exp_qsa_capacity_test tests/models/qwen4exp/decode/qsa_capacity_test.cpp)
+  target_include_directories(qwen4exp_qsa_capacity_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_qsa_capacity_test PRIVATE model_qwen4exp_engine model_qwen4exp_kernels warnings ${_gpu_runtime_target} cublas_library)
+  basalt_cpu_test(NAME qwen4exp_qsa_capacity_test COMMAND qwen4exp_qsa_capacity_test)
+
   # which card holds each int8 projection (meta.dense_i8) and where in its block (host only)
   add_executable(qwen4exp_dense_i8_test tests/models/qwen4exp/dense_i8_test.cpp)
   target_include_directories(qwen4exp_dense_i8_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
