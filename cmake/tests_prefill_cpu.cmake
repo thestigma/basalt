@@ -115,6 +115,9 @@ if(BUILD_TESTING)
   basalt_gpu_test(NAME prefill_hc_up_mix_q_test COMMAND prefill_hc_up_mix_q_test --no-bench)
   set_tests_properties(prefill_hc_up_mix_q_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the TMA dense W4A4 product against a double reference, rows bitwise at any chunk length; --bench for TFLOP/s
+  # Adamant: prefill_fp4 is not built below sm_89 (cpu_prefill_libs.cmake:244) - the three tests linking it
+  # follow the same guard family as the >= 89 libs (L1181 on moe_fp4_tma_test proved the missing edge).
+if(NOT BASALT_CUDA_CC LESS 89)
   add_executable(fp4_dense_tma_test tests/kernels/fp4_dense_tma_test.cpp)
   target_link_libraries(fp4_dense_tma_test PRIVATE prefill_fp4 kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME fp4_dense_tma_test COMMAND fp4_dense_tma_test)
@@ -135,6 +138,7 @@ if(BUILD_TESTING)
   target_link_libraries(prefill_fp4_test PRIVATE prefill_fp4 mmq ${_gpu_runtime_target})
   basalt_gpu_test(NAME prefill_fp4_test COMMAND prefill_fp4_test --no-bench)
   set_tests_properties(prefill_fp4_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()
 endif()
 endif()
 if(BUILD_TESTING)
