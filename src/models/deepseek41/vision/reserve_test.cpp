@@ -168,7 +168,10 @@ struct Fill {
         size_t chunk = (size_t) 256 << 20;
         for (;;) {
             size_t free_b = 0, total_b = 0;
-            note("cudaMemGetInfo", cudaMemGetInfo(&free_b, &total_b));
+            // The same currency a plan spends: on the Windows paged driver cudaMemGetInfo reports a per-process
+            // budget, not the card's room, and cudaMalloc can still reach driver-reclaimable headroom with the
+            // system-memory fallback off - so the fill would stop "short" of the scarcity the upload then denies.
+            note("gpu_mem_info", basalt::core::gpu_mem_info(&free_b, &total_b));
             if (held.empty() && free_before == 0) free_before = free_b;
             if (basalt::core::current_device_integrated())
                 free_b = std::min(total_b, std::max<size_t>(free_b, (size_t) basalt::platform::available_memory()));
