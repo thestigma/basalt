@@ -222,7 +222,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     // (serve/session.cpp) and index a base-sized d_qslots_ with a replay ordinal: refused.
     if (!o.loop_adapter.empty() && o.batch > 1 &&
         cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident)) {
-        basalt::log::error("basalt generate", "--loop-adapter needs turns-mode slots: use a kv without batch kernels (int8) or --max-running 1");
+        basalt::log::error("basalt generate", "--loop-adapter needs turns-mode slots: use a kv without batch kernels (k8v4/int8) or --max-running 1");
         return 2;
     }
     if (!o.loop_adapter.empty() && split_mode) {
