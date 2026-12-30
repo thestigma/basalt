@@ -27,7 +27,6 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#include <cooperative_groups.h>
 #include <mma.h>
 
 #include <algorithm>
@@ -109,9 +108,9 @@ namespace {
 // The index keys of the groups the call closed.
 void index_keys(const CompressArgs& a, const float* pre, const int32_t* row_of, const int32_t* pos, int n_tokens,
                 cudaStream_t s) {
-    index_key_kernel<<<dim3(kKeyBlocks, n_tokens), 32 * kKeyRows, 0, s>>>(pre, row_of, pos, a.ratio, a.rms_eps, a.w_idx_k,
-                                                                          a.idx_k_norm_w, a.rope_freq, a.comp_ik,
-                                                                          a.format == CacheFormat::Fp8);
+    index_key_kernel<<<n_tokens, 32 * (kIdxDim / 8), 0, s>>>(pre, row_of, pos, a.ratio, a.rms_eps, a.w_idx_k,
+                                                             a.idx_k_norm_w, a.rope_freq, a.comp_ik,
+                                                             a.format == CacheFormat::Fp8);
     check_launch("index_key");
 }
 }  // namespace
@@ -249,17 +248,17 @@ void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int
         const int n_tiles = (a.n_comp + kTcRows - 1) / kTcRows;
         const int sms = device_sms();
         if (n_tokens == 1) {
-            const dim3 g(std::max(1, std::min(n_tiles, 6 * sms)), 1);
+            const dim3 g(std::max(1, std::min(n_tiles, 4 * sms)), 1);
             idx_score_l2_tc_kernel<<<g, kL2Threads, kL2Smem, s>>>(
                 w.iq, w.iw, pos, a.comp_ik, a.n_comp, a.ratio, a.block_size, nullptr, nullptr, w_scale, w.scores);
         } else if (n_tokens == 2) {
-            const dim3 g(std::max(1, std::min(n_tiles, 6 * sms)), 1);
+            const dim3 g(std::max(1, std::min(n_tiles, 3 * sms)), 1);
             launch_idx_score_tc<2>(g, s, w.iq, w.iw, pos, n_tokens, a.comp_ik, a.n_comp, a.ratio, w_scale, w.scores);
         } else if (n_tokens <= 4) {
-            const dim3 g(std::max(1, std::min(n_tiles, 4 * sms)), 1);
+            const dim3 g(std::max(1, std::min(n_tiles, 2 * sms)), 1);
             launch_idx_score_tc<4>(g, s, w.iq, w.iw, pos, n_tokens, a.comp_ik, a.n_comp, a.ratio, w_scale, w.scores);
         } else {
-            const dim3 g(std::max(1, std::min(n_tiles, 2 * sms)), 1);
+            const dim3 g(std::max(1, std::min(n_tiles, sms)), 1);
             launch_idx_score_tc<8>(g, s, w.iq, w.iw, pos, n_tokens, a.comp_ik, a.n_comp, a.ratio, w_scale, w.scores);
         }
     } else {
@@ -371,7 +370,7 @@ void indexer_select_batch(const IndexerArgs& a, const float* qr, const float* x,
     if (a.format == CacheFormat::Fp8) {
         const int n_tiles = (a.n_comp + kTcRows - 1) / kTcRows;
         const int gy = (n_tokens + kTcTok - 1) / kTcTok;
-        const int gx = std::max(1, std::min(n_tiles, gy == 1 ? 2 * device_sms() : kTcScoreBlocks));
+        const int gx = std::max(1, std::min(n_tiles, gy == 1 ? device_sms() : kTcScoreBlocks));
         launch_idx_score_tc<kTcTok>(dim3(gx, gy), s, w.iq, w.iw, pos, n_tokens, a.comp_ik, a.n_comp, a.ratio, w_scale, w.scores);
     } else {
         dim3 grid(std::min((a.n_comp + 127) / 128, kScoreBlocks), n_tokens);

@@ -240,7 +240,19 @@ template <int kTok>
 void launch_idx_score_tc(dim3 g, cudaStream_t s, const float* iq, const float* iw, const int32_t* pos, int n_tokens,
                          const uint8_t* ik, int n_comp, int ratio, float w_scale, float* scores) {
     constexpr size_t kSmem = tc_smem_bytes<kTok>();
-    static_assert(kSmem <= 49152, "MXFP4 indexer smem fits in default 48 KB dynamic shared memory");
+    if constexpr (kSmem > 49152) {
+        static std::atomic<bool> attr[64];
+        int dev = 0;
+        cudaGetDevice(&dev);
+        if (dev < 0 || dev >= 64 || !attr[dev].load(std::memory_order_acquire)) {
+            // Only mark the attribute initialized when cudaFuncSetAttribute actually succeeded (the parent
+            // pattern's gap: a failed opt-in was cached and every later launch died on the 48 KB default).
+            const cudaError_t err = cudaFuncSetAttribute(idx_score_tc_kernel<kTok>,
+                                                         cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kSmem);
+            if (err == cudaSuccess && dev >= 0 && dev < 64) attr[dev].store(true, std::memory_order_release);
+            else if (err != cudaSuccess) check_launch("idx_score_tc_smem_attr");
+        }
+    }
     idx_score_tc_kernel<kTok><<<g, kTok * 64, kSmem, s>>>(iq, iw, pos, n_tokens, ik, n_comp, ratio, w_scale, scores);
 }
 
@@ -248,7 +260,7 @@ void run_level2_tc(const IndexerArgs& a, const float* iq, const float* iw, const
                    float w_scale, float* scores, cudaStream_t s) {
     const int max_cand = std::min(a.n_comp, std::min(a.cand_blocks, kMaxCandBlocks) * a.block_size);
     const int n_tiles = (max_cand + kTcRows - 1) / kTcRows;
-    const int target = std::max(kL2Blocks, (6 * device_sms()) / n_tokens);
+    const int target = std::max(kL2Blocks, (4 * device_sms()) / n_tokens);
     const dim3 g(std::max(1, std::min(n_tiles, target)), n_tokens);
     idx_score_l2_tc_kernel<<<g, kL2Threads, kL2Smem, s>>>(
         iq, iw, pos, a.comp_ik, a.n_comp, a.ratio, a.block_size, a.cand_ids, a.cand_n, w_scale, scores);
