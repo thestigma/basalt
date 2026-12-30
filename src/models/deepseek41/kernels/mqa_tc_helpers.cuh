@@ -30,15 +30,17 @@
 namespace basalt::models::deepseek41::mqa_tc {
 
 __device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void* p) {
+    // `volatile` + `"memory"` (the [pb7c-ldm] rule): the fragment load must not be hoisted across the
+    // cp.async wait + __syncthreads staging edge in a fresh instruction schedule.
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
-                 : "r"((uint32_t) __cvta_generic_to_shared(p)));
+                 : "r"((uint32_t) __cvta_generic_to_shared(p)) : "memory");
 }
 
 __device__ __forceinline__ void ldsm4t(uint32_t (&r)[4], const void* p) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
-                 : "r"((uint32_t) __cvta_generic_to_shared(p)));
+                 : "r"((uint32_t) __cvta_generic_to_shared(p)) : "memory");
 }
 
 __device__ __forceinline__ void mma16816_hacc(uint32_t (&c)[2], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
