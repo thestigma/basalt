@@ -94,6 +94,17 @@ inline std::vector<float> randn(size_t n, uint32_t seed, float sigma = 1.f, floa
     return v;
 }
 
+// The normal distribution draws different samples across standard libraries.
+// Identify the fixture stream by its first draw with seed 99.
+inline bool msvc_normal_draws() {
+    std::mt19937 rng(99);
+    std::normal_distribution<float> normal(0.f, 1.f);
+    const float first = normal(rng);
+    uint32_t bits;
+    std::memcpy(&bits, &first, sizeof(bits));
+    return bits == 0x3f6d9ae4u;
+}
+
 /// The CPU reference of the model's cache roundings over groups of consecutive values: Fp8Pow2 E4M3 with a
 /// power-of-two scale per 32 (window rows), Fp4E4m3 E2M1 with an E4M3 scale per 16 (compressed rows), Fp4Pow2 E2M1 with
 /// a power-of-two scale per 32 (index keys and queries). Each value is first taken to fp32, as the kernels hold it.
