@@ -180,7 +180,12 @@ struct VisionEncoder::Impl {
             return nullptr;
         }
         owned.push_back(p);
-        if (basalt::core::device_copy(p, t->data, t->bytes, cudaMemcpyHostToDevice) != cudaSuccess) return nullptr;
+        // A failed copy leaves its sticky error like a failed cudaMalloc would: cleared, as the header's
+        // "no CUDA error is left behind" contract on a refusal requires.
+        if (basalt::core::device_copy(p, t->data, t->bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return nullptr;
+        }
         return (T*) p;
     }
     template <class T>
@@ -315,6 +320,7 @@ bool VisionBlas::open(std::string& err) {
     constexpr int n = 64;
     void* buf = nullptr;
     bool ok = cudaMalloc(&buf, 3 * (size_t) n * n * sizeof(float)) == cudaSuccess;
+    if (!ok) cudaGetLastError();   // a refused probe buffer stays the thread's last error like upload()'s: cleared
     if (ok) {
         float* a = (float*) buf;
         float* b = a + n * n;
