@@ -173,7 +173,19 @@ uint64_t fnv(uint64_t h, const void* p, size_t n) {
 // The bf16 projections and the compressor's rows, index keys and state at the real geometry hash to the bits of the
 // kernels they replaced (frozen): their sums are bitwise-neutral.
 void test_frozen(Verdict& v) {
-    constexpr uint64_t kGemv = 0xbcf5bf9e8c0478ccull, kComp = 0xf66492ac94ff28d9ull;
+    // std::normal_distribution's draws are the standard library's own (276eb42da precedent, the DS4.1 sm_86 run
+    // confirmed it by GNU-byte replay x3: with libstdc++'s streams the MSVC-built kernel reproduces the GNU
+    // hashes bit for bit). The first set is the hashes with libstdc++'s draws, the second the same kernels'
+    // hashes with MSVC's (seed-99 first draw 0x3f6d9ae4); the fingerprint picks, never the GPU architecture.
+    const uint64_t kGemv_gnu = 0xbcf5bf9e8c0478ccull, kComp_gnu = 0xf66492ac94ff28d9ull;
+    const uint64_t kGemv_msvc = 0x258e734e874cae57ull, kComp_msvc = 0xd2ec8ec03dfea810ull;
+    std::mt19937 dr(99);
+    std::normal_distribution<float> dn(0.f, 1.f);
+    const float first = dn(dr);
+    uint32_t first_bits = 0;
+    std::memcpy(&first_bits, &first, 4);
+    const bool msvc = first_bits == 0x3f6d9ae4u;
+    const uint64_t kGemv = msvc ? kGemv_msvc : kGemv_gnu, kComp = msvc ? kComp_msvc : kComp_gnu;
     uint64_t hg = 1469598103934665603ull, hc = hg;
     const auto x = randn((size_t) kMaxT * D, 61, 1.f);
     Dev<float> dx(x);

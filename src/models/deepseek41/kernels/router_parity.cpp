@@ -217,7 +217,19 @@ int main(int argc, char** argv) {
     // ---- frozen: the ids and weights of many tokens hash to the bits of the kernel the selection replaced, here and
     // with every expert twinned (ties everywhere)
     {
-        constexpr uint64_t kFrozen = 0x3634b0999cf64e2aull;
+        // std::normal_distribution's draws are the standard library's own (276eb42da precedent; the DS4.1 sm_86
+        // run confirmed it by GNU-byte replay x3 — with libstdc++'s streams this MSVC-built kernel reproduces
+        // the GNU hash bit for bit). First value: libstdc++'s draws; second: MSVC's (seed-99 first draw
+        // 0x3f6d9ae4); the fingerprint picks, never the GPU architecture.
+        uint64_t kFrozen = 0x3634b0999cf64e2aull;
+        {
+            std::mt19937 dr(99);
+            std::normal_distribution<float> dn(0.f, 1.f);
+            const float first = dn(dr);
+            uint32_t first_bits = 0;
+            std::memcpy(&first_bits, &first, 4);
+            if (first_bits == 0x3f6d9ae4u) kFrozen = 0xf4ec7c76f483174cull;
+        }
         uint64_t h = 1469598103934665603ull;
         const auto fnv = [&](const void* p, size_t n) {
             const uint8_t* b = static_cast<const uint8_t*>(p);

@@ -163,7 +163,19 @@ int main() {
         verdict("moe down vs fp32 h", dstest::compare(o_got, o32, 1e-2), 3e-2);
     }
     {   // frozen: the quantized hidden state and down output hash to the bits of the dp4a kernels
-        constexpr uint64_t kFrozen = 0xaab7159af4b976c7ull;
+        // std::mt19937's stream is the standard library's own (276eb42da precedent; the DS4.1 sm_86 run confirmed
+        // it by GNU-byte replay x3 — fed libstdc++'s gate/up/down/x/ids bytes, this MSVC-built kernel reproduces
+        // the GNU hash bit for bit). First value: libstdc++'s mt19937(7); second: MSVC's (seed-99 normal first
+        // draw 0x3f6d9ae4); the fingerprint picks, never the GPU architecture.
+        uint64_t kFrozen = 0xaab7159af4b976c7ull;
+        {
+            std::mt19937 dr(99);
+            std::normal_distribution<float> dn(0.f, 1.f);
+            const float first = dn(dr);
+            uint32_t first_bits = 0;
+            std::memcpy(&first_bits, &first, 4);
+            if (first_bits == 0x3f6d9ae4u) kFrozen = 0xcc77b19e65ae9798ull;
+        }
         uint64_t hh = 1469598103934665603ull;
         for (uint8_t b : hq_got) hh = (hh ^ b) * 1099511628211ull;
         const uint8_t* ob = reinterpret_cast<const uint8_t*>(o_got.data());
