@@ -141,7 +141,6 @@ endif()
   set_tests_properties(silu_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
 endif()
-endif()
 if(BUILD_TESTING)
   add_executable(native_expert_parity
     tests/kernels/native_expert_parity.cpp
