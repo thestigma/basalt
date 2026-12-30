@@ -279,7 +279,10 @@ uint64_t session_kv_floor_bytes(const ModelGeometry& g, int64_t max_cells, int64
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
-    const int64_t extra_q = solo ? basalt::kernels::loop_extra_qsa_slots(layer_lo, layer_hi, I) : 0;
+    // The compact slot's arena grew with the loop's extra QSA rows (B2): slot_state_init sets group.layers to
+    // qsa_alloc (which includes extra_q) for every range, so the floor must count them whether or not this is
+    // the solo session.
+    const int64_t extra_q = basalt::kernels::loop_extra_qsa_slots(layer_lo, layer_hi, I);
     const int64_t states = std::max<int64_t>(layer_hi / I - layer_lo / I, g.n_qsa_layers() > 0 ? 1 : 0) + extra_q;
     uint64_t b = qsa_kv_floor_bytes(g, max_cells, states, solo, gran, cells);
     if (!solo) b += KvArena::array_bytes(slot_state_bytes(g, max_cells, layer_lo, layer_hi, true), 0, 1, max_cells, 0, gran, cells);
