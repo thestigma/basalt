@@ -120,8 +120,10 @@ struct PrefillFusedRefusalTest {
                 };
                 const Path paths[] = {
                     {"fused int8", [](Prefill::Run::Chunk::Experts& x) { return x.fused(); }},
+#if BASALT_CUDA_CC >= 89
                     {"flat NVFP4", [](Prefill::Run::Chunk::Experts& x) { return x.fp4_fused(); }},
                     {"MXFP8", [](Prefill::Run::Chunk::Experts& x) { return x.mx8_flat(); }},
+#endif
                 };
                 for (const Path& path : paths) {
                     err.clear();
@@ -135,7 +137,7 @@ struct PrefillFusedRefusalTest {
         }   // the destructor frees what init made
         cudaStreamDestroy(cs);
         if (bad) return 1;
-        std::printf("ok - the three fused paths refuse a stale slot\n");
+        std::printf("ok - the built fused paths refuse a stale slot\n");
         return 0;
     }
 };
