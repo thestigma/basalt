@@ -231,9 +231,11 @@ __device__ __forceinline__ float index_key_row(const uint16_t* __restrict__ w, c
 }
 
 // Index key of a closed group: rms_norm(w_idx_k . comp) * norm_w, rotated at the group's first position. One CTA
-// per token (the `5c0a608a0` topology: the `c7b501620` cluster was a Blackwell latency optimization, and the commit
-// records unchanged compressor/key bits); the newer `index_key_row()` register-prefetch row is kept.
-__global__ void __launch_bounds__(32 * (kIdxDim / 8))
+// per token (the `5c0a608a0` topology: 256 threads = 8 warps x 16 rows each; the `c7b501620` cluster was a
+// Blackwell latency optimization, and the commit records unchanged compressor/key bits); the newer
+// `index_key_row()` register-prefetch row is kept.
+constexpr int kKeyWarps = 8;                       // 128 key rows / 8 warps = 16 rows each, exactly the parent
+__global__ void __launch_bounds__(32 * kKeyWarps)
 index_key_kernel(const float* __restrict__ comp_pre, const int32_t* __restrict__ row_of,
                  const int32_t* __restrict__ pos, int ratio, float eps,
                  const uint16_t* __restrict__ w, const float* __restrict__ norm_w,

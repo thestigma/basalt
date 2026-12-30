@@ -108,9 +108,9 @@ namespace {
 // The index keys of the groups the call closed.
 void index_keys(const CompressArgs& a, const float* pre, const int32_t* row_of, const int32_t* pos, int n_tokens,
                 cudaStream_t s) {
-    index_key_kernel<<<n_tokens, 32 * (kIdxDim / 8), 0, s>>>(pre, row_of, pos, a.ratio, a.rms_eps, a.w_idx_k,
-                                                             a.idx_k_norm_w, a.rope_freq, a.comp_ik,
-                                                             a.format == CacheFormat::Fp8);
+    index_key_kernel<<<n_tokens, 32 * kKeyWarps, 0, s>>>(pre, row_of, pos, a.ratio, a.rms_eps, a.w_idx_k,
+                                                         a.idx_k_norm_w, a.rope_freq, a.comp_ik,
+                                                         a.format == CacheFormat::Fp8);
     check_launch("index_key");
 }
 }  // namespace
